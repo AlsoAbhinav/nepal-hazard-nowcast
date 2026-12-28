@@ -1,0 +1,23 @@
+# Phase 1-2 — ingestion, lake and dbt
+requests>=2.31
+python-dotenv>=1.0
+psycopg2-binary>=2.9
+SQLAlchemy>=2.0
+pyarrow>=15.0
+pandas>=2.1
+pandera>=0.18
+dbt-core>=1.8
+dbt-postgres>=1.8
+minio>=7.2
+pytest>=8.0
+
+# Phase 4 — ML training, tracking, explanation, cache warmer
+scikit-learn>=1.4,<1.8
+lightgbm>=4.4
+shap>=0.45
+mlflow>=2.12,<3
+redis>=5.0,<7
+
+# Optional Phase 7 — local Spark + Delta (Databricks-compatible APIs)
+# pyspark>=3.5
+# delta-spark>=3.2

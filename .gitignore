@@ -1,0 +1,38 @@
+# Secrets — never commit
+infra/.env
+.env
+*.env
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.venv_old/
+venv/
+.vscode/
+.pytest_cache/
+.mypy_cache/
+
+# dbt / Airflow / data
+target/
+dbt_packages/
+logs/
+.user.yml
+*.log
+*.parquet
+airflow.db
+data/
+
+# Phase 4 generated ML artifacts (code stays tracked, outputs don't)
+ml/mlruns/
+ml/artifacts/
+
+# Node / frontend
+node_modules/
+dist/
+build/
+*.tsbuildinfo
+
+# OS
+.DS_Store
+Thumbs.db

@@ -1,0 +1,162 @@
+name: hazard-nowcast
+
+# Phase 0 foundation: Postgres+PostGIS, Redis, MinIO-compatible object store, Airflow.
+# Phase 4 serving: NestJS API + React/Leaflet map (opt-in `--profile serving`).
+# All local, $0. Uses default ports (no clash with old lms-be containers).
+
+services:
+  postgres:
+    image: postgis/postgis:15-3.4
+    container_name: hazard-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-hazard}
+      POSTGRES_USER: ${POSTGRES_USER:-hazard}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-hazard}
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+      - ./init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-hazard} -d ${POSTGRES_DB:-hazard}"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+
+  redis:
+    image: redis:7-alpine
+    container_name: hazard-redis
+    restart: unless-stopped
+    command: redis-server --appendonly yes
+    ports:
+      - "${REDIS_PORT:-6379}:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+
+  # MinIO's official community Docker images were removed in 2026.
+  # pgsty/silo is a maintained AGPL MinIO fork: same command, same S3 API,
+  # same MINIO_ROOT_* env vars and on-disk format — a drop-in for local dev.
+  minio:
+    image: pgsty/silo:latest
+    container_name: hazard-minio
+    restart: unless-stopped
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-minioadmin}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-minioadmin}
+    ports:
+      - "${MINIO_API_PORT:-9000}:9000"
+      - "${MINIO_CONSOLE_PORT:-9001}:9001"
+    volumes:
+      - minio_data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:9000/minio/health/ready || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+
+  # Airflow 2.x standalone = scheduler + webserver + triggerer + initdb in one
+  # container. Suitable for single-machine local deployments. DAGs live in orchestration/dags.
+  # Its metadata lives in a SEPARATE 'airflow' database, not our warehouse.
+  airflow:
+    build:
+      context: ./airflow
+      dockerfile: Dockerfile
+    image: hazard-airflow:2.10.5
+    container_name: hazard-airflow
+    restart: unless-stopped
+    command: standalone
+    environment:
+      AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://${AIRFLOW_DB_USER:-airflow}:${AIRFLOW_DB_PASSWORD:-airflow}@postgres:5432/${AIRFLOW_DB:-airflow}
+      AIRFLOW__CORE__EXECUTOR: LocalExecutor
+      AIRFLOW__CORE__LOAD_EXAMPLES: "False"
+      AIRFLOW__CORE__DAGS_FOLDER: /opt/airflow/dags
+      AIRFLOW__WEBSERVER__WEB_SERVER_PORT: "8080"
+      PYTHONPATH: /opt/airflow:/opt/airflow/dags:/opt/airflow/collectors
+      # Inside Docker, service names replace host localhost.
+      POSTGRES_HOST: postgres
+      PGPASSWORD: ${POSTGRES_PASSWORD:-hazard}
+      MINIO_ENDPOINT: minio:9000
+      DBT_PROFILES_DIR: /opt/airflow/warehouse
+    ports:
+      - "${AIRFLOW_PORT:-8080}:8080"
+    volumes:
+      - ../orchestration/dags:/opt/airflow/dags
+      - ../collectors:/opt/airflow/collectors
+      - ../warehouse:/opt/airflow/warehouse
+      - ../data_quality:/opt/airflow/data_quality
+      - ../scripts:/opt/airflow/scripts
+      - ../data:/opt/airflow/data
+      - ../infra:/opt/airflow/infra:ro
+      - airflow_logs:/opt/airflow/logs
+    depends_on:
+      postgres:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+
+  # Optional UI for browsing bronze/silver/gold/quality tables.
+  # Connect inside pgAdmin using host=postgres (Docker service name), not localhost.
+  pgadmin:
+    image: dpage/pgadmin4:8
+    container_name: hazard-pgadmin
+    restart: unless-stopped
+    environment:
+      PGADMIN_DEFAULT_EMAIL: ${PGADMIN_EMAIL:-admin@local.dev}
+      PGADMIN_DEFAULT_PASSWORD: ${PGADMIN_PASSWORD:-admin}
+    ports:
+      - "${PGADMIN_PORT:-5050}:80"
+    volumes:
+      - pgadmin_data:/var/lib/pgadmin
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  # Phase 4: Redis-backed NestJS API. Opt in with --profile serving.
+  # Reads the snapshot warmed by `python -m serving.cache_warmer`, falling back
+  # to Postgres on a cache miss. Uses the read-only hazard_app credentials.
+  api:
+    profiles: ["serving"]
+    build:
+      context: ../serving/api
+    image: hazard-nowcast-api:1.0
+    container_name: hazard-api
+    restart: unless-stopped
+    environment:
+      PORT: "3000"
+      REDIS_URL: redis://redis:6379/0
+      DATABASE_URL: postgres://hazard_app:hazard_app@postgres:5432/hazard
+    ports:
+      - "${API_PORT:-3000}:3000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  # Phase 4: React + Leaflet map, served by nginx with /api proxied to the API.
+  web:
+    profiles: ["serving"]
+    build:
+      context: ../serving/web
+    image: hazard-nowcast-web:1.0
+    container_name: hazard-web
+    restart: unless-stopped
+    ports:
+      - "${WEB_PORT:-5173}:80"
+    depends_on:
+      api:
+        condition: service_started
+
+volumes:
+  pg_data:
+  redis_data:
+  minio_data:
+  airflow_logs:
+  pgadmin_data:
