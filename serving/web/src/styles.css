@@ -1,0 +1,62 @@
+:root {
+  color-scheme: dark;
+  font-family: system-ui, -apple-system, Segoe UI, sans-serif;
+  background: #0f172a;
+  color: #e2e8f0;
+}
+
+* { box-sizing: border-box; }
+
+body { margin: 0; }
+
+header {
+  padding: 14px 20px;
+  background: #1e293b;
+  border-bottom: 1px solid #334155;
+}
+
+h1 { margin: 0; font-size: 1.25rem; }
+h2 { font-size: 0.9rem; text-transform: uppercase; letter-spacing: 0.05em; color: #94a3b8; margin: 18px 0 6px; }
+.subtitle { color: #94a3b8; font-size: 0.82rem; }
+
+.layout { display: flex; flex-direction: column; height: 100vh; }
+main { flex: 1; display: grid; grid-template-columns: 380px 1fr; min-height: 0; }
+
+.panel {
+  padding: 18px 20px;
+  overflow-y: auto;
+  background: #111c33;
+  border-right: 1px solid #334155;
+}
+
+.map-wrap { min-height: 0; position: relative; }
+.map { height: 100%; width: 100%; z-index: 0; }
+
+.badge {
+  display: inline-block;
+  padding: 4px 10px;
+  border-radius: 999px;
+  color: #0f172a;
+  font-weight: 700;
+  font-size: 0.72rem;
+  letter-spacing: 0.04em;
+}
+
+.big-number { font-size: 2.4rem; font-weight: 700; margin-top: 8px; }
+.big-number small { font-size: 0.85rem; font-weight: 400; color: #94a3b8; }
+.muted { color: #94a3b8; font-size: 0.82rem; margin: 6px 0; }
+.error { color: #fca5a5; background: #450a0a; padding: 10px; border-radius: 6px; }
+
+table { width: 100%; border-collapse: collapse; font-size: 0.84rem; }
+td { padding: 5px 0; border-bottom: 1px solid #1e293b; }
+td:last-child { text-align: right; font-variant-numeric: tabular-nums; }
+
+.features { margin: 0; padding-left: 20px; font-size: 0.84rem; line-height: 1.7; }
+.chart { width: 100%; height: auto; background: #0f172a; border-radius: 6px; }
+.legend { display: flex; gap: 16px; font-size: 0.76rem; color: #94a3b8; margin-top: 6px; }
+.legend i { display: inline-block; width: 10px; height: 3px; vertical-align: middle; margin-right: 5px; }
+
+@media (max-width: 900px) {
+  main { grid-template-columns: 1fr; grid-template-rows: 60vh 50vh; }
+  .panel { border-right: none; border-bottom: 1px solid #334155; }
+}
