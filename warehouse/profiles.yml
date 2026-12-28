@@ -1,0 +1,23 @@
+# Local-dev dbt profile. Credentials match infra/.env.example (dev-only defaults).
+# Run dbt with:  $env:DBT_PROFILES_DIR = "warehouse"  (PowerShell)
+nepal_hazard_nowcast:
+  target: dev
+  outputs:
+    dev:                       # dbt run from host Python venv -> localhost
+      type: postgres
+      host: localhost
+      port: 5432
+      user: hazard
+      password: hazard
+      dbname: hazard
+      schema: silver
+      threads: 4
+    docker:                    # dbt run inside the Airflow container -> service name
+      type: postgres
+      host: postgres
+      port: 5432
+      user: hazard
+      password: hazard
+      dbname: hazard
+      schema: silver
+      threads: 4

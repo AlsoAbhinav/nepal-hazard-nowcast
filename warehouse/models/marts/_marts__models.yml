@@ -1,0 +1,49 @@
+version: 2
+
+models:
+  - name: dim_location
+    description: Shared PostGIS location dimension for both risk products.
+    columns:
+      - name: location_key
+        tests: [unique, not_null]
+      - name: geom
+        tests: [not_null]
+      - name: location_source
+        tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: ['open_meteo', 'openaq']
+
+  - name: fct_hourly_air_quality
+    description: Hourly PM/rainfall/weather grid ready for feature engineering.
+    columns:
+      - name: location_key
+        tests: [not_null]
+      - name: observed_at_utc
+        tests: [not_null]
+      - name: aqi_category
+        tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values:
+                  - 'unknown'
+                  - 'good'
+                  - 'moderate'
+                  - 'unhealthy_for_sensitive_groups'
+                  - 'unhealthy'
+                  - 'very_unhealthy'
+                  - 'hazardous'
+      - name: ingested_at
+        tests: [not_null]
+
+  - name: fct_daily_air_quality_summary
+    description: Daily PM2.5 / AQI / rainfall rollup for API and daily brief.
+    columns:
+      - name: location_key
+        tests: [not_null]
+      - name: observed_date
+        tests: [not_null]
+      - name: hours_with_pm25
+        tests: [not_null]

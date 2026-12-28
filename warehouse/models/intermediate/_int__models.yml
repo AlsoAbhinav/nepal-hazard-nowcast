@@ -1,0 +1,10 @@
+version: 2
+
+models:
+  - name: int_openaq_observations
+    description: Unified OpenAQ observations with a PostGIS geography point.
+    columns:
+      - name: observed_at_utc
+        tests: [not_null]
+      - name: parameter_name
+        tests: [not_null]

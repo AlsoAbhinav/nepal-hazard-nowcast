@@ -1,0 +1,35 @@
+# Phase 2: dbt project for Nepal Hazard Nowcast.
+# dbt runs INSIDE Postgres (dbt-postgres), never against MinIO object files.
+# Bronze = raw JSON with sha256 dedupe; silver/gold = typed relational tables/views.
+
+name: "nepal_hazard_nowcast"
+version: "1.0.0"
+config-version: 2
+
+profile: "nepal_hazard_nowcast"
+
+model-paths: ["models"]
+test-paths: ["tests"]
+macro-paths: ["macros"]
+seed-paths: ["seeds"]
+analysis-paths: ["analyses"]
+
+target-path: "target"
+clean-targets:
+  - "target"
+  - "dbt_packages"
+  - "logs"
+
+# Staging and intermediate are views: cheap, always reflect the latest bronze batch.
+# Marts are tables: queried by the API / ML / dashboards, so they are materialized.
+models:
+  nepal_hazard_nowcast:
+    staging:
+      +schema: silver
+      +materialized: view
+    intermediate:
+      +schema: silver
+      +materialized: view
+    marts:
+      +schema: gold
+      +materialized: table

@@ -1,0 +1,58 @@
+version: 2
+
+models:
+  - name: stg_open_meteo_air_quality
+    description: Typed hourly Open-Meteo air quality, deduped on (lat, lon, hour).
+    columns:
+      - name: ingest_id
+        tests: [not_null]
+      - name: payload_sha256
+        tests: [not_null]
+      - name: observed_at_utc
+        tests: [not_null]
+      - name: latitude
+        tests: [not_null]
+      - name: longitude
+        tests: [not_null]
+      - name: dq_flags
+        description: Reason codes emitted by the quarantine loader; empty = clean.
+      - name: is_quarantined
+        tests: [not_null]
+
+  - name: stg_open_meteo_weather_archive
+    description: Typed hourly Open-Meteo weather archive (rainfall bridge).
+    columns:
+      - name: observed_at_utc
+        tests: [not_null]
+      - name: latitude
+        tests: [not_null]
+      - name: longitude
+        tests: [not_null]
+
+  - name: stg_open_meteo_elevation
+    description: Elevation (m) for Open-Meteo grid points.
+    columns:
+      - name: latitude
+        tests: [not_null]
+      - name: longitude
+        tests: [not_null]
+      - name: elevation_m
+        tests: [unique, not_null]
+
+  - name: stg_openaq_locations
+    description: OpenAQ v3 monitoring sites in Nepal (empty until API key is set).
+    columns:
+      - name: native_location_id
+        tests: [unique]
+
+  - name: stg_openaq_latest
+    description: Latest OpenAQ sensor snapshots.
+    columns:
+      - name: observed_at_utc
+        tests: [not_null]
+
+  - name: stg_openaq_measurements
+    description: OpenAQ v3 sensor measurement history.
+    columns:
+      - name: observed_at_utc
+        tests: [not_null]

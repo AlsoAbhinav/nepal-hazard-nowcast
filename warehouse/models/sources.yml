@@ -1,0 +1,37 @@
+version: 2
+
+sources:
+  - name: bronze
+    schema: bronze
+    description: >
+      Immutable raw API responses written by Phase 1 collectors. One row per
+      unique (source, endpoint, payload_sha256); the payload JSONB is the exact
+      vendor response minus volatile server-timing fields.
+    freshness:
+      warn_after: {count: 48, period: hour}
+      error_after: {count: 7, period: day}
+    loaded_at_field: fetched_at
+    tables:
+      - name: raw_ingest
+        description: Ingest catalog + raw JSONB payloads.
+        columns:
+          - name: id
+            description: Surrogate batch id, monotone per insert.
+          - name: source
+            description: Logical collector name (e.g. open_meteo_air_quality).
+          - name: endpoint
+            description: Vendor API path.
+          - name: request_params
+            description: JSONB of the exact request parameters (lat/lon/date window).
+          - name: payload_sha256
+            description: SHA-256 of normalized business payload (dedupe key).
+          - name: raw_sha256
+            description: SHA-256 of the exact raw payload (audit / file name).
+          - name: payload
+            description: Full vendor JSON response.
+          - name: row_count
+            description: Number of logical rows reported by the collector.
+          - name: fetched_at
+            description: UTC timestamp when the collector fetched the response.
+          - name: batch_date
+            description: UTC date partition for raw files.
