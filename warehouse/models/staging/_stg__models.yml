@@ -29,6 +29,20 @@ models:
       - name: longitude
         tests: [not_null]
 
+  - name: stg_open_meteo_monsoon_archive
+    description: Typed hourly rainfall/soil moisture for 10 Nepal monsoon sites.
+    columns:
+      - name: site_key
+        tests: [not_null]
+      - name: observed_at_utc
+        tests: [not_null]
+      - name: latitude
+        tests: [not_null]
+      - name: longitude
+        tests: [not_null]
+      - name: is_quarantined
+        tests: [not_null]
+
   - name: stg_open_meteo_elevation
     description: Elevation (m) for Open-Meteo grid points.
     columns:

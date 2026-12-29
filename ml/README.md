@@ -93,5 +93,169 @@ Unit tests: `python -m pytest -q` → `16 passed`.
 - Open-Meteo air quality is a model-assimilated gridded product, not a
   calibrated ground reference station; OpenAQ ground sensors are joined in
   `silver.int_openaq_observations` but are sparse in this window.
-- No monsoon flood/landslide training yet (Phase 5), and retraining is manual
-  until Phase 6 wires it into Airflow.
+- Retraining is manual for air quality (and Phase 5 monsoon) until Phase 6 wires
+  model retraining into Airflow.
+
+---
+
+# Phase 5 — Nepal rainfall-trigger flood/landslide model
+
+Local, $0 ML on **real** gated archive rainfall from
+`gold.fct_monsoon_daily_rainfall` (source `open_meteo_monsoon_archive`, Open-Meteo
+ERA5-Land archive for 10 monsoon-prone Nepal district reference points).
+
+## Prediction targets & scope
+
+No verified landslide-occurrence inventory is ingested, so rainfall labels are **not** used as proxy landslide labels. Instead, the model targets the **meteorological trigger** associated with flash floods and monsoon landslides:
+
+1. **Classification (`heavy_rain_next`)**: will total precipitation on calendar
+   day `t+1` (00:00–24:00 UTC) reach `>= threshold_mm` (default **25.0 mm/day**)?
+   - Why 25 mm? In our pulled window, median daily rain is ~4 mm and the 90th
+     percentile is ~27.6 mm, so 25 mm isolates genuinely heavy rain days (~12%
+     of all site-days). Testing 50 mm gave only 37 training positives (~1% of
+     train) — too sparse for a stable classifier on this dataset. It is our
+     **explicit model trigger threshold**, not an official DFO warning category.
+2. **Regression (`target_rain_next_mm`)**: expected rainfall in mm on day `t+1`.
+
+Risk bands in the API/UI are **model probability bands** on
+`prob_heavy_rain` (`low` <0.20, `moderate` 0.20–0.50, `high` 0.50–0.80, `extreme`
+>=0.80). They are not official alerts.
+
+## Observation window and historical backfill
+
+Our first pull only covered `2026-05-31..2026-12-27` (211 days). An 80/20
+chronological split on that window puts the holdout in **Nov–Dec dry season**,
+where heavy-rain days are near zero and classifier AUC becomes vacuous.
+
+So we backfilled `2025-06-01..2026-05-30` (`--start-date`/`--end-date` on
+`collectors.run_collect`) so both monsoon 2025 and monsoon 2026 are present:
+`gold.fct_monsoon_daily_rainfall` now has **5,750 daily rows** over **575 UTC days**
+(`2025-06-01` → `2026-12-27`), 10 sites, 0 partial days (`hour_count = 24` for all).
+
+For supervised train/test we cap feature dates at `--supervised-end-date`
+(default `2026-09-30`) so the chronological holdout tests **late monsoon 2026**
+rather than winter, while serving also scores the latest dates in gold.
+
+## Leakage rules (tested in `tests/test_flood.py`)
+
+- All 22 features at `(site, date=t)` use only observations from `<= t`:
+  current rain/wet-hours/temp/soil moisture, rain lags 1/2/3d, rolling sums
+  3/7/14d (min_periods=window), Antecedent Precipitation Index
+  `API_t = decay * API_{t-1} + rain_t` at decay 0.85 and 0.93, soil moisture
+  lag/3d change, temp 1d change, grid lat/lon/elevation, cyclical day-of-year.
+- Target uses `shift(-1)` **within each site** and is NaN unless the next row is
+  literally `rain_date + 1 day` (never bridges a missing day).
+- `chronological_split` splits on **unique dates globally across all 10 sites**
+  (never shuffled rows, never per-site random dates) with a **1-day target
+  embargo**: last train target date `<` first test feature date, so not even a
+  calendar day's observed rain is shared between train targets and test features.
+- Feature causality is unit-tested by mutating all rows after a cutoff date to
+  extreme values and asserting earlier features do not change.
+
+## Hard gates before training
+
+`ml/train_flood.py` runs **two** probes via `data_quality.check_gate.run_probe`:
+1. `data_quality/data_quality_probe.sql` → `41 PASS / 0 SKIP / 0 FAIL`
+2. `data_quality/monsoon_probe.sql` → `6 PASS / 0 SKIP / 0 FAIL` (kept separate
+   from the 41-check probe to keep the core gate's check count fixed).
+
+Training refuses to run (`SystemExit`) if either reports `FAIL > 0`.
+
+## Verified results (2026-12-29)
+
+Split (after dropping first 13 warm-up days per site and last unlabelled day):
+- Train: **3,780 rows** (feature dates `2025-06-14` → `2026-06-26`)
+- Test: **950 rows** (feature dates `2026-06-28` → `2026-09-30`)
+- Heavy-rain (`>= 25 mm`) base rate: **train 6.24%** (236/3780 positives) vs
+  **test 24.32%** (~231/950 positives — real inter-season / inter-annual monsoon
+  regime shift, nearly 4× jump in event rate).
+
+Classification (candidates `logreg` and `lgbm` compared on test PR-AUC; `prior`
+is a climatological baseline, not eligible to win):
+
+| Model | PR-AUC | ROC-AUC | Brier | Brier skill vs train prior |
+|---|---:|---:|---:|---:|
+| `prior` (train climatology DummyClassifier) | 0.243 | 0.500 | 0.2167 | 0.000 |
+| **`logreg` (selected)** | **0.408** | **0.692** | **0.1712** | **+0.210** |
+| `lgbm` (early-stopped on train monsoon slice, 20 trees) | 0.368 | 0.670 | 0.1934 | +0.108 |
+
+- Precision / recall / F1 at fixed `0.5` cutoff for `logreg`: precision **0.583**
+  (21 TP / 15 FP), recall **0.091** (21 TP / 210 FN), F1 **0.157**. A 0.5 cutoff
+  is conservative when probabilities are calibrated to a ~24% event rate; max
+  predicted probability inside the monsoon holdout reaches **0.877**.
+- Regression (`target_rain_next_mm`, candidates `ridge` and `lgbm` compared on
+  test MAE; `persistence` = today's rain predicts tomorrow's rain):
+
+| Model | MAE (mm) | RMSE (mm) | R² |
+|---|---:|---:|---:|
+| `persistence` (baseline) | 11.927 | 19.223 | -0.321 |
+| **`ridge` (selected)** | **10.064** | **15.663** | **0.123** |
+| `lgbm` (`regression_l1`, optimizes MAE not MSE) | 10.557 | 17.185 | -0.056 |
+
+  Ridge beats persistence MAE by **15.6%** (`(11.927 - 10.064) / 11.927`) and is
+  the only model with positive R² against the test-period mean. Negative R² for
+  persistence makes physical sense: daily monsoon rain variance (std ~19 mm
+  around the mean, driven by heavy tail up to 173.5 mm) is poorly predicted by
+  yesterday's total alone (`yesterday=80mm → today=0mm` squaring errors).
+  `lgbm` regression was trained on `regression_l1` (MAE objective), so its RMSE
+  is not expected to beat squared-error-optimal linear regression.
+
+`ml.flood_model_runs` keeps **2** rows on this machine (run history, never
+truncated): an initial experiment (with `class_weight="balanced"`, retained to document the Brier degradation below) and the final run served by
+`ORDER BY trained_at_utc DESC LIMIT 1` (`run_id` tied to MLflow
+`5a2a955bf39b417fbb8b698b19953f6b`).
+
+### Model selection findings
+
+1. **Linear/regularized models beat tuned-trees here.** Across an unseen
+   monsoon regime shift (train base rate 6.24%, test 24.32%), LightGBM overfits
+   monsoon-2025 patterns. Selection by PR-AUC (not accuracy, which a model
+   predicting "no heavy rain" 76% of the time would game) picks `logreg`.
+2. **Calibration vs class imbalance.** An initial experiment used
+   `class_weight="balanced"` on logistic regression: PR-AUC was still 0.408,
+   but Brier ballooned to **0.392** (worse than doing nothing). Balanced class
+   weights re-weight the log-loss intercept toward a 50/50 prior — fine for
+   ranking a rare class in some tasks, wrong when you publish
+   `prob_heavy_rain` as a probability. The final models use **unweighted log-loss**
+   and LightGBM tree count is early-stopped (`early_stopping(50)`) on a monsoon
+   validation block *inside train* (`2025-08-17..2025-09-30`), then refit on all
+   train data (`lgbm_best_iteration` recorded in `metrics`).
+3. **SHAP model vs serving model are labelled separately.** Probability scores
+   served to the map come from the selected winner (`logreg`). SHAP in the UI is
+   computed with `shap.TreeExplainer` on the **LGBM classifier** (labelled "LGBM
+   reference drivers (SHAP)" in the UI and `shap_model: "lgbm_classifier"` in
+   `metrics`) so we have a consistent tree-attribution reference.
+
+Top 10 LGBM SHAP features: `rain_sum_mm`, `rain_sum_3d`, `day_cos`, `day_sin`,
+`wet_hours`, `temp_mean_c`, `longitude`, `rain_lag_1d`,
+`soil_moisture_subsurface_mean`, `temp_diff_1d`.
+
+MLflow run ID: `5a2a955bf39b417fbb8b698b19953f6b`
+(experiment `nepal-flood-rainfall-trigger`).
+Published: **5,620** site-day rows in `ml.fct_flood_risk` (PK `(site_key, target_date)`,
+idempotent upsert) and run metadata in `ml.flood_model_runs`.
+Unit tests: `python -m pytest -q` → **24 passed**.
+
+## Run
+
+```powershell
+python -m collectors.run_collect --source nepal_monsoon --days 14
+dbt build --project-dir warehouse --profiles-dir warehouse
+python -m data_quality.load_quarantine
+python -m ml.train_flood
+python -m serving.cache_warmer
+```
+
+## Known limitations (rainfall-trigger model)
+
+- Predicts **rainfall trigger** in UTC 24-hour buckets, not landslide occurrence,
+  river discharge, dam releases, or local slope failure — no hydrological
+  routing or susceptibility (slope/lithology) layers are modelled yet.
+- ERA5-Land is gridded (~9 km, snapped grid coordinates — `latitude`/`longitude`
+  in `silver.stg_open_meteo_monsoon_archive` differ slightly from the requested
+  district HQ coordinate), not rain-gauge truth, and is **hindcast archive**
+  (available with ~2–5 day lag; latest scored target date reflects archive
+  availability, not necessarily tomorrow relative to wall-clock today).
+- `elevation_m` is Open-Meteo grid-cell elevation, not exact point station height.
+- SHAP explains the LGBM reference classifier, not the selected `logreg` winner
+  (stated explicitly in UI).

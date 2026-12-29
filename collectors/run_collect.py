@@ -26,7 +26,7 @@ from dotenv import load_dotenv
 
 from collectors.common.raw_writer import write_raw_batch
 from collectors.common.watermark import WatermarkStore, utc_now_iso
-from collectors.sources import open_meteo, openaq
+from collectors.sources import monsoon_sites, open_meteo, openaq
 
 
 def _load_env() -> None:
@@ -158,14 +158,67 @@ def run_openaq(days: int, wm: WatermarkStore) -> None:
     wm.set("openaq", utc_now_iso())
 
 
+def run_nepal_monsoon(
+    days: int,
+    wm: WatermarkStore,
+    start_date: str | None = None,
+    end_date: str | None = None,
+) -> None:
+    """Phase 5: hourly rainfall/soil-moisture archive for 10 Nepal monsoon sites.
+
+    Open-Meteo archive calls are chunked to <=120 days per batch so payloads
+    stay a few MB and natural-key dedupe in silver absorbs overlapping windows.
+    start_date/end_date (YYYY-MM-DD) allow explicit historical backfills.
+    """
+    chunk_days = 120
+    end = datetime.strptime(end_date, "%Y-%m-%d").date() if end_date else datetime.now(timezone.utc).date() - timedelta(days=2)
+    start = datetime.strptime(start_date, "%Y-%m-%d").date() if start_date else end - timedelta(days=days)
+    cursor = start
+    while cursor <= end:
+        chunk_end = min(cursor + timedelta(days=chunk_days - 1), end)
+        payload = monsoon_sites.fetch_monsoon_archive(
+            start_date=cursor.isoformat(),
+            end_date=chunk_end.isoformat(),
+        )
+        if len(payload) != len(monsoon_sites.MONSOON_SITES):
+            raise RuntimeError(
+                f"expected {len(monsoon_sites.MONSOON_SITES)} point payloads, got {len(payload)}"
+            )
+        rows = sum(len((p.get("hourly") or {}).get("time") or []) for p in payload)
+        result = write_raw_batch(
+            source="open_meteo_monsoon_archive",
+            endpoint="/v1/archive",
+            request_params={
+                "lat": ",".join(str(s["lat"]) for s in monsoon_sites.MONSOON_SITES),
+                "lon": ",".join(str(s["lon"]) for s in monsoon_sites.MONSOON_SITES),
+                "start": cursor.isoformat(),
+                "end": chunk_end.isoformat(),
+                "sites": monsoon_sites.MONSOON_SITES,
+            },
+            payload=payload,
+            row_count=rows,
+        )
+        print(
+            f"[nepal_monsoon] {cursor}..{chunk_end} rows={rows} "
+            f"inserted={result.inserted} sha={result.payload_sha256[:12]}"
+        )
+        cursor = chunk_end + timedelta(days=1)
+    wm.set("open_meteo_monsoon_archive", max(wm.get("open_meteo_monsoon_archive") or "", end.isoformat()))
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Run Nepal Hazard Nowcast collectors")
     parser.add_argument(
         "--source",
-        choices=["open_meteo_aq", "open_meteo_weather", "open_meteo_elevation", "openaq", "all"],
+        choices=[
+            "open_meteo_aq", "open_meteo_weather", "open_meteo_elevation",
+            "nepal_monsoon", "openaq", "all",
+        ],
         default="all",
     )
     parser.add_argument("--days", type=int, default=7, help="lookback window in days (kept small for safety)")
+    parser.add_argument("--start-date", type=str, default=None, help="YYYY-MM-DD start override (nepal_monsoon backfill)")
+    parser.add_argument("--end-date", type=str, default=None, help="YYYY-MM-DD end override (nepal_monsoon backfill)")
     parser.add_argument("--optional", action="store_true", help="skip cleanly if the source is not configured (e.g. no OpenAQ key)")
     args = parser.parse_args()
 
@@ -183,6 +236,8 @@ def main() -> None:
         run_open_meteo_weather(args.days, wm)
     if args.source in ("open_meteo_elevation", "all"):
         run_open_meteo_elevation(wm)
+    if args.source == "nepal_monsoon":
+        run_nepal_monsoon(args.days, wm, start_date=args.start_date, end_date=args.end_date)
     if args.source in ("openaq", "all"):
         try:
             run_openaq(args.days, wm)

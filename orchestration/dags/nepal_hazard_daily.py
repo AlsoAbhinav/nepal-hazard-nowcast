@@ -51,6 +51,13 @@ with DAG(
         bash_command="python -m collectors.run_collect --source openaq --days 2 --optional",
     )
 
+    # Phase 5: rolling 14-day window for 10 monsoon sites; silver natural-key
+    # dedupe absorbs overlap with the historical archive already in bronze.
+    collect_monsoon = BashOperator(
+        task_id="collect_monsoon_rain",
+        bash_command="python -m collectors.run_collect --source nepal_monsoon --days 14",
+    )
+
     dbt_build = BashOperator(task_id="dbt_build", bash_command=DBT)
 
     quarantine = BashOperator(
@@ -61,7 +68,10 @@ with DAG(
     # Exits non-zero on any FAIL check, blocking downstream consumers.
     quality_gate = BashOperator(
         task_id="quality_gate",
-        bash_command="python -m data_quality.check_gate",
+        bash_command=(
+            "python -m data_quality.check_gate && "
+            "python -m data_quality.check_gate --probe /opt/airflow/data_quality/monsoon_probe.sql"
+        ),
     )
 
     grant_roles = BashOperator(
@@ -72,5 +82,5 @@ with DAG(
         ),
     )
 
-    [collect_aq, collect_weather, collect_elevation, collect_openaq] >> dbt_build
+    [collect_aq, collect_weather, collect_elevation, collect_openaq, collect_monsoon] >> dbt_build
     dbt_build >> quarantine >> quality_gate >> grant_roles

@@ -1,7 +1,7 @@
 # Optional: run from WSL/Linux with `make`. On Windows use scripts\bootstrap.ps1.
 COMPOSE = docker compose --env-file infra/.env -f infra/docker-compose.yml
 
-.PHONY: up down restart ps logs db airflow verify train cache serve test
+.PHONY: up down restart ps logs db airflow verify train train-flood cache serve test
 
 up:
 	$(COMPOSE) up -d --wait
@@ -29,6 +29,13 @@ verify:
 
 train:
 	python -m ml.train
+	python -m serving.cache_warmer
+
+train-flood:
+	python -m collectors.run_collect --source nepal_monsoon --days 14
+	dbt build --project-dir warehouse --profiles-dir warehouse
+	python -m data_quality.load_quarantine
+	python -m ml.train_flood
 	python -m serving.cache_warmer
 
 serve:

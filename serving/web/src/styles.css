@@ -56,7 +56,24 @@ td:last-child { text-align: right; font-variant-numeric: tabular-nums; }
 .legend { display: flex; gap: 16px; font-size: 0.76rem; color: #94a3b8; margin-top: 6px; }
 .legend i { display: inline-block; width: 10px; height: 3px; vertical-align: middle; margin-right: 5px; }
 
+.topbar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px; }
+.mode-switch { display: flex; gap: 8px; }
+.mode-switch button {
+  background: #0f172a; color: #cbd5e1; border: 1px solid #334155;
+  border-radius: 6px; padding: 7px 12px; font-size: 0.8rem; cursor: pointer;
+}
+.mode-switch button.active { background: #0284c7; border-color: #38bdf8; color: #fff; font-weight: 600; }
+.mode-switch button:disabled { opacity: 0.45; cursor: not-allowed; }
+
+.flood-main { grid-template-columns: 470px 1fr; }
+.notice {
+  background: #1e293b; border-left: 3px solid #38bdf8; color: #cbd5e1;
+  padding: 8px 10px; font-size: 0.78rem; line-height: 1.45; border-radius: 4px; margin: 10px 0;
+}
+.dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; }
+.bands { flex-wrap: wrap; gap: 12px; }
+
 @media (max-width: 900px) {
-  main { grid-template-columns: 1fr; grid-template-rows: 60vh 50vh; }
+  main, main.flood-main { grid-template-columns: 1fr; grid-template-rows: 60vh 50vh; }
   .panel { border-right: none; border-bottom: 1px solid #334155; }
 }

@@ -57,6 +57,11 @@ STAGING_SOURCES: list[tuple[str, str, str]] = [
         "coalesce(native_sensor_id::text, 'null') || ':' || "
         "coalesce(parameter_name, 'null') || ':' || coalesce(observed_at_utc::text, 'null')",
     ),
+    (
+        "open_meteo_monsoon_archive",
+        "silver.stg_open_meteo_monsoon_archive",
+        "site_key || ':' || observed_at_utc::text",
+    ),
 ]
 
 REASON_DETAIL_SQL = """
@@ -76,6 +81,8 @@ REASON_DETAIL_SQL = """
         when 'MISSING_COORDINATES' then 'Latitude or longitude is NULL'
         when 'MISSING_NATIVE_ID' then 'Vendor location id is NULL'
         when 'MISSING_PARAMETER' then 'Sensor parameter name not found in OpenAQ location catalog'
+        when 'SOIL_MOISTURE_OUT_OF_RANGE' then 'Soil moisture outside [0, 1] m3/m3'
+        when 'GRID_SNAP_TOO_FAR' then 'Snapped grid coordinate >0.5 deg from requested site'
         else 'See dq_flags in the silver view'
     end
 """

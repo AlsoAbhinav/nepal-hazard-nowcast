@@ -29,4 +29,9 @@ export class NowcastController {
   model() {
     return this.service.getSnapshot().then((s) => s.model);
   }
+
+  @Get('api/flood')
+  flood() {
+    return this.service.getFlood().then((f) => f ?? {});
+  }
 }

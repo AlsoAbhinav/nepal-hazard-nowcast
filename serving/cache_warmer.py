@@ -36,6 +36,28 @@ LIMIT 168
 
 RUN_SQL = "SELECT * FROM ml.model_runs ORDER BY trained_at_utc DESC LIMIT 1"
 
+FLOOD_RUN_SQL = "SELECT * FROM ml.flood_model_runs ORDER BY trained_at_utc DESC LIMIT 1"
+FLOOD_LATEST_SQL = """
+SELECT DISTINCT ON (site_key)
+       site_key, district, observed_date, target_date, latitude, longitude,
+       elevation_m, rain_today_mm, rain_sum_7d_mm, soil_moisture_surface,
+       prob_heavy_rain, expected_rain_mm, actual_rain_next_mm, risk_band,
+       threshold_mm, cls_model_name, reg_model_name
+FROM ml.fct_flood_risk
+ORDER BY site_key, target_date DESC
+"""
+FLOOD_TIMELINE_SQL = """
+SELECT target_date,
+       avg(prob_heavy_rain) AS mean_prob,
+       max(prob_heavy_rain) AS max_prob,
+       count(*) FILTER (WHERE risk_band IN ('high', 'extreme')) AS sites_high_plus,
+       avg(expected_rain_mm) AS mean_expected_mm
+FROM ml.fct_flood_risk
+WHERE target_date >= (SELECT max(target_date) - interval '150 days' FROM ml.fct_flood_risk)
+GROUP BY target_date
+ORDER BY target_date
+"""
+
 LOCATIONS_SQL = """
 SELECT location_key, location_source, latitude, longitude, elevation_m
 FROM gold.dim_location
@@ -63,9 +85,31 @@ def build_snapshot(conn) -> dict:
             return value.isoformat()
         return value
 
-    clean_rows = [{k: serialize(v) for k, v in r.items()} for r in rows]
+    def _clean(records):
+        return [{k: serialize(v) for k, v in r.items()} for r in records]
+
+    clean_rows = _clean(rows)
     clean_run = {k: serialize(v) for k, v in run.items()}
     clean_locations = [{k: serialize(v) for k, v in r.items()} for r in locations]
+
+    # Phase 5 flood block is optional: snapshots still work before train_flood runs.
+    flood = None
+    with conn.cursor(cursor_factory=RealDictCursor) as cur:
+        cur.execute("SELECT to_regclass('ml.fct_flood_risk') AS f, to_regclass('ml.flood_model_runs') AS r")
+        exists = cur.fetchone()
+        if exists and exists["f"] and exists["r"]:
+            cur.execute(FLOOD_RUN_SQL)
+            frun = cur.fetchone()
+            if frun:
+                cur.execute(FLOOD_LATEST_SQL)
+                fsites = cur.fetchall()
+                cur.execute(FLOOD_TIMELINE_SQL)
+                ftime = cur.fetchall()
+                flood = {
+                    "run": _clean([dict(frun)])[0],
+                    "sites": _clean([dict(s) for s in fsites]),
+                    "timeline": _clean([dict(t) for t in ftime]),
+                }
 
     # The last row (smallest target_at_utc) is oldest, the first row is newest.
     # The newest row has no actual_pm25: that is the next-hour forecast.
@@ -75,6 +119,7 @@ def build_snapshot(conn) -> dict:
         "latest": clean_rows[0],
         "history": list(reversed(clean_rows[:48])),  # chronological order for charts
         "locations": clean_locations,
+        "flood": flood,
     }
 
 

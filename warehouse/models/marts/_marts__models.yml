@@ -47,3 +47,21 @@ models:
         tests: [not_null]
       - name: hours_with_pm25
         tests: [not_null]
+
+  - name: dim_monsoon_site
+    description: PostGIS dimension of 10 Nepal monsoon monitoring sites.
+    columns:
+      - name: site_key
+        tests: [unique, not_null]
+      - name: geom
+        tests: [not_null]
+
+  - name: fct_monsoon_daily_rainfall
+    description: Daily rainfall and soil moisture per monsoon site (Phase 5 target).
+    columns:
+      - name: site_key
+        tests: [not_null]
+      - name: rain_date
+        tests: [not_null]
+      - name: rain_sum_mm
+        tests: [not_null]
