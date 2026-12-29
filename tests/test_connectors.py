@@ -10,8 +10,9 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+from collectors.common import raw_writer
 from collectors.common.watermark import WatermarkStore
-from collectors.common.raw_writer import _dedupe_hash, _sha256
+from collectors.common.raw_writer import _dedupe_hash, _sha256, write_raw_batch
 
 
 def test_sha256_is_stable_for_same_payload():
@@ -44,3 +45,73 @@ def test_watermark_round_trip(tmp_path: Path):
     # Re-read from disk to prove it persisted.
     store2 = WatermarkStore(tmp_path / "state" / "watermarks.json")
     assert store2.get("openaq") == "2026-12-22T00:00:00+00:00"
+
+
+class _FakeCursor:
+    def __init__(self, inserted_row):
+        self._inserted_row = inserted_row
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def execute(self, *args, **kwargs):
+        pass
+
+    def fetchone(self):
+        return self._inserted_row
+
+
+class _FakeConn:
+    def __init__(self, inserted_row):
+        self._inserted_row = inserted_row
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def cursor(self):
+        return _FakeCursor(self._inserted_row)
+
+    def commit(self):
+        pass
+
+
+def test_new_batch_writes_local_and_uploads_minio(tmp_path, monkeypatch):
+    uploads = []
+    monkeypatch.setattr(raw_writer, "ensure_bronze_table", lambda: None)
+    monkeypatch.setattr(raw_writer, "_connect", lambda: _FakeConn((1,)))
+    monkeypatch.setattr(
+        raw_writer,
+        "_try_upload_to_minio",
+        lambda *, local_path, source, batch_date: uploads.append(local_path),
+    )
+    res = write_raw_batch(
+        source="s", endpoint="/x", request_params={}, payload={"v": 1, "generationtime_ms": 1.0},
+        row_count=1, bronze_dir=tmp_path,
+    )
+    assert res.inserted is True
+    assert res.local_path.exists()
+    assert uploads == [res.local_path]
+
+
+def test_duplicate_batch_skips_local_file_and_minio(tmp_path, monkeypatch):
+    uploads = []
+    monkeypatch.setattr(raw_writer, "ensure_bronze_table", lambda: None)
+    monkeypatch.setattr(raw_writer, "_connect", lambda: _FakeConn(None))
+    monkeypatch.setattr(
+        raw_writer,
+        "_try_upload_to_minio",
+        lambda *, local_path, source, batch_date: uploads.append(local_path),
+    )
+    res = write_raw_batch(
+        source="s", endpoint="/x", request_params={}, payload={"v": 1, "generationtime_ms": 99.0},
+        row_count=1, bronze_dir=tmp_path,
+    )
+    assert res.inserted is False
+    assert list(tmp_path.rglob("*.json")) == []
+    assert uploads == []

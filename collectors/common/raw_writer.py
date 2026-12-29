@@ -3,13 +3,16 @@
 Bronze rule: store the raw payload exactly as received, plus metadata.
 Never "fix" bronze rows in place. If parsing was wrong, fix downstream.
 
-This writer does three things:
-1. Inserts the raw batch into Postgres (bronze.raw_ingest) — append-only.
-2. Writes the same batch as a JSON file under data/bronze/... (local lake).
-3. Optionally uploads that file to MinIO (S3-compatible object store).
+This writer keeps three copies in sync (1:1 by payload_sha256):
+1. Postgres bronze.raw_ingest.payload (JSONB) — what dbt reads. Source of truth.
+2. Local JSON mirror under <repo>/data/bronze/<source>/<date>/...json.
+3. MinIO object store s3://hazard-bronze/<source>/<date>/...json (uploaded from the same file).
 
-Idempotency: we compute sha256 of the payload and use a unique constraint.
-Re-running the same batch becomes a no-op (row_count_duplicate increments).
+Idempotency: sha256 of the volatile-stripped payload + UNIQUE constraint.
+When the payload is already in bronze.raw_ingest (inserted=False), no new local
+file and no MinIO upload happen — files stay 1:1 with Postgres, not duplicated.
+Default local path is anchored to the repo root, NOT the process cwd (Airflow
+BashOperator runs tasks inside /tmp/airflowtmp*).
 """
 
 from __future__ import annotations
@@ -24,6 +27,8 @@ from typing import Any
 
 import psycopg2
 import psycopg2.extras
+
+ROOT = Path(__file__).resolve().parents[2]
 
 
 BRONZE_DDL = """
@@ -103,15 +108,15 @@ def write_raw_batch(
     request_params: dict[str, Any],
     payload: Any,
     row_count: int | None = None,
-    bronze_dir: Path = Path("data/bronze"),
+    bronze_dir: Path | None = None,
 ) -> WriteResult:
     fetched_at = datetime.now(timezone.utc)
-    raw_digest = _sha256(payload)            # exact response (for file name / audit)
-    digest = _dedupe_hash(payload)           # stable content (for dedupe key)
+    raw_digest = _sha256(payload)            # exact response (for audit)
+    digest = _dedupe_hash(payload)           # stable content (for dedupe key + file name)
     batch_date = fetched_at.strftime("%Y-%m-%d")
-    partition = bronze_dir / source / batch_date
-    partition.mkdir(parents=True, exist_ok=True)
-    local_path = partition / f"{fetched_at.strftime('%H%M%S')}_{raw_digest[:12]}.json"
+    base_dir = bronze_dir if bronze_dir is not None else ROOT / "data" / "bronze"
+    partition = base_dir / source / batch_date
+    local_path = partition / f"{fetched_at.strftime('%H%M%S')}_{digest[:12]}.json"
 
     envelope = {
         "source": source,
@@ -123,7 +128,6 @@ def write_raw_batch(
         "row_count": row_count,
         "payload": payload,
     }
-    local_path.write_text(json.dumps(envelope, ensure_ascii=False, indent=2), encoding="utf-8")
 
     ensure_bronze_table()
     with _connect() as conn:
@@ -150,7 +154,15 @@ def write_raw_batch(
             inserted = cur.fetchone() is not None
         conn.commit()
 
-    _try_upload_to_minio(local_path=local_path, source=source, batch_date=batch_date)
+    if inserted:
+        partition.mkdir(parents=True, exist_ok=True)
+        local_path.write_text(json.dumps(envelope, ensure_ascii=False, indent=2), encoding="utf-8")
+        _try_upload_to_minio(local_path=local_path, source=source, batch_date=batch_date)
+    else:
+        existing = sorted(partition.glob(f"*_{digest[:12]}.json"))
+        if existing:
+            local_path = existing[-1]
+        print(f"[bronze] duplicate payload ({digest[:12]}) — local file + MinIO upload skipped")
 
     return WriteResult(
         source=source,
