@@ -169,7 +169,7 @@ services:
     container_name: hazard-web
     restart: unless-stopped
     ports:
-      - "${WEB_PORT:-5173}:80"
+      - "${BIND_ADDR:-127.0.0.1}:${WEB_PORT:-5173}:80"
     depends_on:
       api:
         condition: service_started

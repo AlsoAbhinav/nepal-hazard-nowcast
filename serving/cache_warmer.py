@@ -26,12 +26,22 @@ CACHE_KEY = "hazard:nowcast:snapshot"
 CACHE_TTL_SECONDS = 3600
 
 NOWCAST_SQL = """
-SELECT location_key, observed_at_utc, target_at_utc, actual_pm25,
+SELECT location_key, observed_at_utc, target_at_utc, actual_pm25, actual_us_aqi,
        predicted_pm25, predicted_us_aqi, predicted_aqi_category,
        baseline_pm25, model_name, run_id
 FROM ml.fct_pm25_nowcast
 ORDER BY target_at_utc DESC
 LIMIT 168
+"""
+
+LATEST_OBS_SQL = """
+SELECT location_key, observed_at_utc, pm2_5, pm10, carbon_monoxide, nitrogen_dioxide,
+       ozone, sulphur_dioxide, us_aqi, aqi_category, temperature_2m_c,
+       relative_humidity_2m_pct, wind_speed_10m_kmh, rain_mm
+FROM gold.fct_hourly_air_quality
+WHERE location_key = %s AND pm2_5 IS NOT NULL
+ORDER BY observed_at_utc DESC
+LIMIT 1
 """
 
 RUN_SQL = "SELECT * FROM ml.model_runs ORDER BY trained_at_utc DESC LIMIT 1"
@@ -76,6 +86,11 @@ def build_snapshot(conn) -> dict:
         rows = [dict(r) for r in cur.fetchall()]
         cur.execute(LOCATIONS_SQL)
         locations = [dict(r) for r in cur.fetchall()]
+        latest_obs = {}
+        if rows:
+            cur.execute(LATEST_OBS_SQL, (rows[0]["location_key"],))
+            obs = cur.fetchone()
+            latest_obs = dict(obs) if obs else {}
 
     if not rows:
         raise RuntimeError("ml.fct_pm25_nowcast is empty; run `python -m ml.train` first")
@@ -113,13 +128,26 @@ def build_snapshot(conn) -> dict:
 
     # The last row (smallest target_at_utc) is oldest, the first row is newest.
     # The newest row has no actual_pm25: that is the next-hour forecast.
+    flood_threshold = (flood or {}).get("run", {}).get("threshold_mm") or 25
     return {
         "generated_at_utc": datetime.now(timezone.utc).isoformat(),
         "model": clean_run,
         "latest": clean_rows[0],
-        "history": list(reversed(clean_rows[:48])),  # chronological order for charts
+        "latest_observation": {k: serialize(v) for k, v in latest_obs.items()},
+        "history": list(reversed(clean_rows[:168])),  # up to 7d chronological order for charts
         "locations": clean_locations,
         "flood": flood,
+        "coverage": {
+            "air_nowcast_locations": 1,
+            "air_nowcast_note": "The ML PM2.5 next-hour forecast is scored for 1 Kathmandu Open-Meteo grid point (27.7172, 85.3240). OpenAQ locations are context metadata.",
+            "openaq_locations": sum(1 for l in clean_locations if l.get('location_source') == 'openaq'),
+            "district_hq_air_points": 77,
+            "district_hq_rain_points": 77,
+            "district_note": "Nationwide current air quality and rainfall for all 77 districts are Open-Meteo gridded/model estimates at district-headquarters reference coordinates (not physical sensors or rain gauges in every town).",
+            "flood_sites": len((flood or {}).get("sites", [])),
+            "flood_threshold_mm": flood_threshold,
+            "flood_note": f"The ML heavy-rain trigger model is scored for {len((flood or {}).get('sites', []))} reference sites (daily rain >= {flood_threshold} mm threshold). Rainfall-trigger probabilities are not observed landslides.",
+        },
     }
 
 

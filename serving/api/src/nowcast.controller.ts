@@ -35,6 +35,16 @@ export class NowcastController {
     return this.service.getFlood().then((f) => f ?? {});
   }
 
+  @Get('api/air/nepal')
+  nepalAir() {
+    return this.service.getNepalAir();
+  }
+
+  @Get('api/rain/nepal')
+  nepalRain() {
+    return this.service.getNepalRain();
+  }
+
   @Get('api/brief.pdf')
   async briefPdf(): Promise<StreamableFile> {
     const buffer = await this.service.getDailyBriefPdf();

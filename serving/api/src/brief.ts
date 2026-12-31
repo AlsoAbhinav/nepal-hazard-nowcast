@@ -1,4 +1,5 @@
 import PDFDocument from 'pdfkit';
+import { usAqiFromPm25 } from './aqi';
 
 export interface BriefWarehouseStats {
   aqMaxObservedDate: string | null;
@@ -237,10 +238,10 @@ export function buildDailyBriefPdf(input: BriefInput): Promise<Buffer> {
 
     noteBox(
       doc,
-      'Scope: automated model outputs from the local gated pipeline, not official hazard warnings. ' +
+      'Scope: automated model outputs from the local gated pipeline, not official hazard warnings or medical advice. ' +
         'Rainfall-trigger probabilities estimate P(next UTC day rain >= threshold) from ERA5-Land archive rainfall, ' +
-        'not observed landslide occurrences and not Nepal DFO warnings. Air-quality estimates use Open-Meteo gridded ' +
-        'model-assimilated air quality (not a calibrated ground reference station). All timestamps are UTC.',
+        'not observed landslide occurrences and not Nepal DFO/DHM/NDRRMA warnings. Air-quality estimates use Open-Meteo gridded ' +
+        'model-assimilated air quality (not a calibrated ground reference station). Timestamps show NPT (UTC+05:45) and UTC.',
     );
 
     // 1. Freshness / warehouse state
@@ -265,16 +266,33 @@ export function buildDailyBriefPdf(input: BriefInput): Promise<Buffer> {
     drawTable(doc, ['Check item', 'Observed value'], warehouseRows, [168, CONTENT_WIDTH - 168]);
 
     // 2. Air quality
-    sectionTitle(doc, '2. Kathmandu Valley air-quality nowcast (1-hour PM2.5)');
+    sectionTitle(doc, '2. Kathmandu Valley air-quality nowcast (1 ML point; nationwide 77-HQ grid on dashboard)');
     const aqiCat = fmtStr(latest.predicted_aqi_category);
+    const predDerived = usAqiFromPm25(toNum(latest.predicted_pm25));
+    const latestObs = asObj(snapshot.latest_observation);
+    const obsPm = toNum(latestObs.pm2_5);
+    const obsDerived = usAqiFromPm25(obsPm);
     drawTable(
       doc,
       ['Field', 'Value'],
       [
         ['Forecast target hour', `${fmtNpt(latest.target_at_utc)} (${fmtTs(latest.target_at_utc)})`],
         ['Feature hour (inputs from)', `${fmtNpt(latest.observed_at_utc)} (${fmtTs(latest.observed_at_utc)})`],
-        ['Predicted PM2.5', `${fmtNum(latest.predicted_pm25, 2)} ug/m3`],
-        ['Predicted US AQI (EPA band)', `${fmtNum(latest.predicted_us_aqi, 1)} (${aqiCat})`],
+        [
+          'Latest measured PM2.5 (gold)',
+          obsPm === null
+            ? 'not available in snapshot'
+            : `${fmtNum(obsPm, 1)} ug/m3 at ${fmtTs(latestObs.observed_at_utc)} (EPA AQI from PM2.5: ${obsDerived?.aqi ?? 'n/a'})`,
+        ],
+        ['Predicted PM2.5 (next hour)', `${fmtNum(latest.predicted_pm25, 2)} ug/m3`],
+        [
+          'US AQI from predicted PM2.5 (2024 EPA)',
+          predDerived ? `${predDerived.aqi} (${predDerived.category.replace(/_/g, ' ')})` : 'n/a',
+        ],
+        [
+          'Predicted source US AQI (smoothed target)',
+          `${fmtNum(latest.predicted_us_aqi, 1)} (${aqiCat})`,
+        ],
         ['Persistence baseline (last PM2.5)', `${fmtNum(latest.baseline_pm25, 2)} ug/m3`],
         [
           'Actual PM2.5 for target hour',
@@ -300,8 +318,11 @@ export function buildDailyBriefPdf(input: BriefInput): Promise<Buffer> {
     );
     noteBox(
       doc,
-      'Reference context: WHO 2021 24-hour PM2.5 guideline is 15 ug/m3. AQI categories follow US EPA breakpoints on ' +
-        'predicted US AQI. Model selection and holdout metrics come from ml.model_runs; see README for split details.',
+      'Reference context: WHO 2021 24-hour PM2.5 guideline is 15 ug/m3. Derived AQI applies the 2024 US EPA PM2.5 breakpoints ' +
+        '(Good 0.0-9.0, Moderate 9.1-35.4, USG 35.5-55.4, Unhealthy 55.5-125.4, Very Unhealthy 125.5-225.4, Hazardous 225.5-325.4 ug/m3) ' +
+        'to 1-hour PM2.5 (truncated to 0.1, capped at 500) - responsive and transparent, NOT official EPA NowCast. ' +
+        'Open-Meteo source us_aqi behaves like a ~24h rolling PM2.5 mean mapped to AQI, so it and the us_aqi_next target series ' +
+        'move very little hour to hour; both raw source values are kept visible above.',
       '#f1f5f9',
       '#0284c7',
     );

@@ -63,17 +63,22 @@ async function bootstrap() {
       next();
     };
 
-  http.use('/api/', makeLimiter(general, 180, 60000));
-  http.use('/api/brief.pdf', makeLimiter(pdf, 10, 60000));
+  // Security headers run BEFORE rate limiters so 429/405 responses carry them too.
+  // (nginx hides these six upstream security headers via proxy_hide_header and
+  // emits its own canonical set; Cache-Control passes through from Nest only.)
   http.use((_req: unknown, res: { setHeader: (k: string, v: string) => void }, next: () => void) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('X-Frame-Options', 'DENY');
     res.setHeader('Referrer-Policy', 'no-referrer');
     res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
-    res.setHeader('Cross-Origin-Resource-Policy', 'same-site');
+    res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
+    res.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
     res.setHeader('Cache-Control', 'no-store');
     next();
   });
+
+  http.use('/api/', makeLimiter(general, 180, 60000));
+  http.use('/api/brief.pdf', makeLimiter(pdf, 10, 60000));
 
   app.use('/api', (req: { method: string }, res: { status: (c: number) => { json: (b: unknown) => void } }, next: () => void) => {
     if (!['GET', 'HEAD', 'OPTIONS'].includes(req.method)) {

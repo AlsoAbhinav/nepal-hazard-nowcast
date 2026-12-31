@@ -7,8 +7,42 @@ Local, $0 ML on **real** gated data from `gold.fct_hourly_air_quality`.
 One hour ahead, for the Kathmandu Valley grid point `(27.7172, 85.3240)`:
 
 - `pm2_5_next`: PM2.5 (µg/m³) at hour `t + 1`
-- `us_aqi_next`: US AQI at hour `t + 1` → mapped to `predicted_aqi_category`
-  using the exact same CASE breakpoints as `gold.fct_hourly_air_quality`
+- `us_aqi_next`: Open-Meteo's `us_aqi` value at hour `t + 1` → mapped to
+  `predicted_aqi_category` using the exact same category CASE cutoffs
+  (`≤50/≤100/≤150/≤200/≤300/else`) as `gold.fct_hourly_air_quality` and
+  `ml/features.py:aqi_category_from_us_aqi` (also exported as
+  `aqiCategoryFromAqi` in `serving/api/src/aqi.ts`).
+
+### Important: `us_aqi` is a ~24h-smoothed source series (why the AQI target is flat)
+
+Open-Meteo's `us_aqi` field behaves like a **~24-hour rolling mean of PM2.5 mapped
+to AQI**, not an instantaneous hourly AQI. Measured on 121 live Kathmandu hours:
+concentration implied by `us_aqi` had **MAE 1.07 µg/m³** vs a 24h PM2.5 rolling
+mean, and computed AQI matched source `us_aqi` **within 2 AQI units on 100% of
+121 hours**. During `2026-12-30T21:00Z` → `2026-12-31T08:00Z`, hourly PM2.5 fell
+`102.2 → 29.0 µg/m³` while raw `us_aqi` stayed `153..159`.
+
+Consequences (all kept transparent, nothing hidden or faked):
+- `ml/train.py` genuinely trains `us_aqi_next` on that smoothed `us_aqi` target and
+  selects by min holdout MAE (so `predicted_us_aqi` and `predicted_aqi_category` in
+  Postgres describe that smoothed source target — on Dec 31 `predicted_us_aqi ≈ 157`
+  even when `predicted_pm25 ≈ 29.5`). Notice the tiny AQI MAEs (`0.36–0.44`) and
+  R² `~0.996` are a symptom of predicting a 24h-smoothed series that barely changes
+  hour to hour, not extraordinary skill at fast AQI swings.
+- The React dashboard (`serving/web/src/aqi.ts`) and PDF brief
+  (`serving/api/src/aqi.ts` + `brief.ts`) **additionally compute US AQI directly
+  from PM2.5** (`usAqiFromPm25` on both `actual_pm25`/`pm2_5` and
+  `predicted_pm25`) using the **2024 US EPA PM2.5 concentration breakpoints**
+  (`0.0–9.0`→0–50 … `225.5–325.4`→301–500; effective 2024-05-06 Good cutoff
+  `9.0` vs pre-2024 `12.0` µg/m³), PM2.5 **truncated down to 0.1 µg/m³**
+  (`Math.floor((pm25 + 1e-9) * 10) / 10`), **capped at AQI 500 (`hazardous`)**
+  above `325.4 µg/m³`, `null` for negative/non-finite input, returning `snake_case`
+  category keys (`good`, `moderate`, `unhealthy_for_sensitive_groups`,
+  `unhealthy`, `very_unhealthy`, `hazardous`, `unknown`).
+- Derived badges are labeled **"US AQI (from PM2.5, 2024 EPA)"** (not official EPA
+  NowCast — EPA breakpoints are defined on 24h averages with NowCast weighting for
+  real-time reporting). Raw `us_aqi` / `predicted_us_aqi` stay visible and are
+  labeled **24h-smoothed** source values.
 
 Every feature at hour `t` uses **only** data available at or before `t`
 (current pollutants, 1/2/3/6/12/24h PM2.5 lags, causal 3/6/24h rolling means,
@@ -47,13 +81,58 @@ python -m serving.cache_warmer
    `nepal-air-quality-nowcast`), computes SHAP `TreeExplainer` mean |SHAP|
    ranking and bar chart (`ml/artifacts/shap_bar.png`, `shap_importance.csv`).
 6. Writes idempotently to Postgres (`ON CONFLICT DO UPDATE`):
-   - `ml.model_runs` — one row per training run with holdout metrics
-   - `ml.fct_pm25_nowcast` — last 168 scored hours, including the final
-     next-hour forecast (its `actual_pm25` is `NULL` until observed).
+   - `ml.model_runs` — one row per training run (`run_id` = MLflow run ID), never truncated
+   - `ml.fct_pm25_nowcast` — upserts `--hours-to-publish` (**default 168**) most
+     recent scored feature hours on PK `(location_key, target_at_utc)`, including
+     the final next-hour forecast (its `actual_pm25` is `NULL` until observed).
+     Because PK is `(location_key, target_at_utc)` rather than `run_id`, overlapping
+     hours are overwritten and non-overlapping older tail hours from earlier runs
+        remain in the table (currently **254 rows**: 168 from `a181a2df…` + 86 older
+     non-overlapping rows from `de40d889…`). Both `cache_warmer.py` and the NestJS
+     Postgres fallback read `ORDER BY target_at_utc DESC LIMIT 168`, so API
+     `history` is always **168** hours drawn from the most recent target window
+     (all 168 verified `run_id = a181a2df…` on 2026-12-31).
 
 `hazard_app` has SELECT-only on `ml` via `scripts/grant_roles.sql`.
 
-## Verified run (2026-12-27)
+## Latest verified run served live (2026-12-31 07:51 UTC — currently in Redis/Postgres)
+
+MLflow run ID **`a181a2df6f5f489ca7d8880547c2da7f`** (`trained_at_utc`
+`2026-12-31T07:51:27Z`), run manually from the **Windows host `.venv`**
+(`python -m ml.train` — verified in MLflow `meta.yaml` `artifact_uri:
+file:///R:/.../ml/mlruns/...` and source tag
+`R:\Data Internship\nepal-hazard-nowcast\ml\train.py`, status FINISHED). Host runs
+write MLflow metadata to `ml/mlruns` while writing model bundles,
+`ml/artifacts/metrics.json`, and Postgres `ml.model_runs`/`ml.fct_pm25_nowcast`
+to the exact same paths/tables as Airflow runs; `serving.cache_warmer` then loaded
+this run into Redis. (`ml.model_runs` has **4** rows: Dec 27 host `de40d889…`,
+Dec 31 Airflow `e44e86d67814…` at 05:53 UTC and `161c85fab32c…` at 05:55 UTC — both
+in `ml/mlruns-airflow` — and this Dec 31 host run `a181a2df…`.)
+
+- Gate before fit: **41 PASS / 0 SKIP / 0 FAIL**.
+- Split: **1,849 train / 462 test** chronological rows (80/20).
+- Full holdout metrics from `ml/artifacts/metrics.json` (verified 2026-12-31):
+
+| Target | Metric | Persistence | Ridge | LightGBM | Selected |
+|---|---|---:|---:|---:|---|
+| `pm2_5_next` (µg/m³) | MAE | 8.768 | 7.138 | **5.501** | **`lgbm`** |
+| `pm2_5_next` | RMSE | 14.058 | 10.655 | **9.213** | |
+| `pm2_5_next` | R² | 0.792 | 0.880 | **0.911** | |
+| `us_aqi_next` (smoothed source target) | MAE | 0.444 | 0.950 | **0.360** | **`lgbm`** |
+| `us_aqi_next` | RMSE | 0.713 | 1.165 | **0.481** | |
+| `us_aqi_next` | R² | 0.991 | 0.976 | **0.996** | |
+
+- PM2.5 MAE improves over persistence by **3.267 µg/m³ (37.3%)**
+  (`(8.768 - 5.501) / 8.768`).
+- Top 10 SHAP features for PM2.5 model (`pm2_5` strongest): `pm2_5`, `pm10`,
+  `hour_sin`, `sulphur_dioxide`, `hour_cos`, `pm2_5_roll_mean_24h`, `pm2_5_diff_1h`,
+  `us_aqi`, `temperature_2m_c`, `pm2_5_lag_24h`.
+- Live verification: `/api/nowcast` reports `model.run_id =
+  a181a2df6f5f489ca7d8880547c2da7f`, 168 `history` rows (all `run_id = a181a2df…`),
+  `latest_observation` from `gold.fct_hourly_air_quality`, and derived PM2.5 AQI
+  computed on the frontend/PDF; `pytest -q` on 2026-12-31 → **41 passed**.
+
+## Verified run (2026-12-27 — historical run `de40d889`, superseded as latest by later retrains)
 
 History pulled through the existing Phase 1 collectors (real internet data):
 
@@ -83,8 +162,13 @@ Top 10 SHAP features (mean |SHAP|) for the PM2.5 model:
 `hour_cos`, `pm2_5_diff_1h`, `us_aqi`, `temperature_2m_c`, `pm2_5_lag_24h`.
 
 MLflow run ID: `de40d889890c4a66ac3d79b01d2612d8`.
-Published: `168` rows in `ml.fct_pm25_nowcast`, `1` row in `ml.model_runs`.
-Unit tests: `python -m pytest -q` → `16 passed`.
+Published at that time: `168` rows in `ml.fct_pm25_nowcast` (86 non-overlapping hours
+from this run remain in the table today alongside the latest run's 168), `1` row in
+`ml.model_runs` at the time (`4` rows accumulated by 2026-12-31).
+Unit tests at that time: `python -m pytest -q` → `16 passed` (now **41 passed**).
+Here persistence beat LightGBM on `us_aqi_next` (`0.438` vs `0.467`); by Dec 31
+(`a181a2df…`) LightGBM beat persistence (`0.360` vs `0.444`) — model selection
+follows whichever candidate has the lowest holdout MAE on that run's window.
 
 ## Known limitations
 
@@ -118,9 +202,10 @@ No verified landslide-occurrence inventory is ingested, so rainfall labels are *
      **explicit model trigger threshold**, not an official DFO warning category.
 2. **Regression (`target_rain_next_mm`)**: expected rainfall in mm on day `t+1`.
 
-Risk bands in the API/UI are **model probability bands** on
-`prob_heavy_rain` (`low` <0.20, `moderate` 0.20–0.50, `high` 0.50–0.80, `extreme`
->=0.80). They are not official alerts.
+Risk bands in `ml/flood_features.py:risk_band` and the API/UI are **model probability
+bands** on `prob_heavy_rain`: `low` `<0.20`, `moderate` `>=0.20 and <0.50` (UI label
+**Watch**), `high` `>=0.50 and <0.80` (UI label **High**), `extreme` `>=0.80` (UI label
+**Very high**). They are not official alerts.
 
 ## Observation window and historical backfill
 
@@ -134,8 +219,22 @@ So we backfilled `2025-06-01..2026-05-30` (`--start-date`/`--end-date` on
 (`2025-06-01` → `2026-12-27`), 10 sites, 0 partial days (`hour_count = 24` for all).
 
 For supervised train/test we cap feature dates at `--supervised-end-date`
-(default `2026-09-30`) so the chronological holdout tests **late monsoon 2026**
-rather than winter, while serving also scores the latest dates in gold.
+(default `2026-09-30`, filter `rain_date <= end_date` in `supervised_frame`) so the
+chronological holdout tests **late monsoon 2026** rather than winter, while serving
+also scores the latest dates in gold.
+
+**Fresh-database caveat (important):** because the default `--supervised-end-date`
+is the fixed date `2026-09-30`, running only `nepal_hazard_daily` (`--days 14`
+monsoon pull) or the bounded `nepal_hazard_backfill` DAG (`days` max 30 relative to
+today) on a **brand-new empty database** after late October 2026 yields **0**
+supervised rows (`rain_date` all after `2026-09-30`, and fewer than 13 warm-up +
+10 minimum split dates anyway). Bootstrap a fresh DB with an explicit historical
+window first, e.g.:
+`python -m collectors.run_collect --source nepal_monsoon --start-date 2025-06-01 --end-date 2026-09-30`
+(or pass `--supervised-end-date <YYYY-MM-DD>` matching your chosen monsoon season to
+`python -m ml.train_flood`). `chronological_split` (`ml/flood_features.py`) also
+requires at least **10** distinct feature dates after the 13-day `rain_sum_14d`
+warm-up drop and requires non-empty train and test splits.
 
 ## Leakage rules (tested in `tests/test_flood.py`)
 
@@ -162,13 +261,19 @@ rather than winter, while serving also scores the latest dates in gold.
 
 Training refuses to run (`SystemExit`) if either reports `FAIL > 0`.
 
-## Verified results (2026-12-29)
+## Verified results (holdout metrics first measured 2026-12-29; reproduced identically in latest run `12caee90354b` on 2026-12-31)
+
+Because `--supervised-end-date` defaults to `2026-09-30`, later retrains (including
+the currently served 2026-12-31 07:51 UTC run) evaluate on the **exact same train/test
+feature window**, so the holdout metrics below are byte-identical in
+`ml/artifacts/flood/metrics.json` today — only `run_id` / `mlflow_run_id` and the
+serving rows for dates after `2026-09-30` change between runs.
 
 Split (after dropping first 13 warm-up days per site and last unlabelled day):
 - Train: **3,780 rows** (feature dates `2025-06-14` → `2026-06-26`)
 - Test: **950 rows** (feature dates `2026-06-28` → `2026-09-30`)
 - Heavy-rain (`>= 25 mm`) base rate: **train 6.24%** (236/3780 positives) vs
-  **test 24.32%** (~231/950 positives — real inter-season / inter-annual monsoon
+  **test 24.32%** (231/950 positives — real inter-season / inter-annual monsoon
   regime shift, nearly 4× jump in event rate).
 
 Classification (candidates `logreg` and `lgbm` compared on test PR-AUC; `prior`
@@ -201,10 +306,41 @@ is a climatological baseline, not eligible to win):
   `lgbm` regression was trained on `regression_l1` (MAE objective), so its RMSE
   is not expected to beat squared-error-optimal linear regression.
 
-`ml.flood_model_runs` keeps **2** rows on this machine (run history, never
-truncated): an initial experiment (with `class_weight="balanced"`, retained to document the Brier degradation below) and the final run served by
-`ORDER BY trained_at_utc DESC LIMIT 1` (`run_id` tied to MLflow
-`5a2a955bf39b417fbb8b698b19953f6b`).
+`ml.flood_model_runs` keeps full run history (`run_id` 12-hex PK + `mlflow_run_id`
+column, never truncated; **5 rows** as of 2026-12-31, up from 2 at Phase 5 landing),
+verified directly from Postgres and MLflow `meta.yaml` stores:
+
+| DB `run_id` | MLflow `mlflow_run_id` | Trained (UTC) | Origin / MLflow store | Role |
+|---|---|---|---|---|
+| `4f9ffdb4f9e8` | `cbb710f0acf64dbc8c9112af5b313d6d` | 2026-12-29 15:24:15 | Host `.venv` (`ml/mlruns`) | Initial `class_weight="balanced"` experiment (Brier 0.392 finding) |
+| `133d8fba7a23` | `5a2a955bf39b417fbb8b698b19953f6b` | 2026-12-29 15:26:45 | Host `.venv` (`ml/mlruns`) | Phase 5 landing run |
+| `8722f17362b8` | `a101e02d15c64ef1bf9784ad24807d0b` | 2026-12-31 05:53:29 | Airflow (`ml/mlruns-airflow`) | Intermediate Airflow run |
+| `2e09463e1653` | `2206051b4bb745328a9f7810cf37d0b1` | 2026-12-31 05:55:41 | Airflow (`ml/mlruns-airflow`) | Phase 6 05:55 UTC Airflow clean run |
+| **`12caee90354b`** | **`6246738419bf48f1a559f73563f85258`** | **2026-12-31 07:51:40** | **Host `.venv` (`ml/mlruns`)** | **Latest serving run (`ORDER BY trained_at_utc DESC LIMIT 1`)** |
+
+The latest run (`12caee90354b`, threshold `25.0 mm`) was trained by
+`python -m ml.train_flood` on the host `.venv` and loaded into Redis by
+`serving.cache_warmer`:
+  DB window columns span first feature date to last target date
+  (`train["rain_date"].min()` .. `train["target_date"].max()` in `ml/flood_writer.py`):
+  `train_start = 2025-06-14`, `train_end = 2026-06-27` (train feature dates end
+  `2026-06-26`; last target date is +1 day), `test_start = 2026-06-28`,
+  `test_end = 2026-10-01` (test feature dates `2026-06-28`→`2026-09-30`).
+  Holdout scores match the table below (`logreg` PR-AUC `0.4075`, `ridge` rain MAE
+  `10.064 mm`).
+- **`ml.fct_flood_risk` upsert semantics**: PK `(site_key, target_date)` with
+  `ON CONFLICT (site_key, target_date) DO UPDATE`, so each run overwrites all scored
+  target dates in its window. Currently **5,640 rows** (`target_date`
+  `2025-06-15` → `2026-12-30` across 10 sites), all carrying `run_id =
+  12caee90354b`. Serving selects `DISTINCT ON (site_key) ... ORDER BY site_key,
+  target_date DESC` for the 10 site cards and groups `target_date >= max(target_date)
+  - 150 days` for the timeline.
+- **Concrete ERA5-Land archive-lag example (verified 2026-12-31)**: latest scored
+  `observed_date` (feature day) is `2026-12-29` → `target_date` is `2026-12-30`,
+  which was **already yesterday** relative to wall-clock `2026-12-31`. Because the
+  UI compares `target_date` against Nepal's local calendar date and shows the
+  `observed_date` → `target_date` pair, it states this is a hindcast/archive-lagged
+  target day, never pretending it is tomorrow's live forecast.
 
 ### Model selection findings
 
@@ -231,11 +367,13 @@ Top 10 LGBM SHAP features: `rain_sum_mm`, `rain_sum_3d`, `day_cos`, `day_sin`,
 `wet_hours`, `temp_mean_c`, `longitude`, `rain_lag_1d`,
 `soil_moisture_subsurface_mean`, `temp_diff_1d`.
 
-MLflow run ID: `5a2a955bf39b417fbb8b698b19953f6b`
-(experiment `nepal-flood-rainfall-trigger`).
-Published: **5,620** site-day rows in `ml.fct_flood_risk` (PK `(site_key, target_date)`,
-idempotent upsert) and run metadata in `ml.flood_model_runs`.
-Unit tests: `python -m pytest -q` → **24 passed**.
+Dec 29 MLflow run ID: `5a2a955bf39b417fbb8b698b19953f6b`
+(experiment `nepal-flood-rainfall-trigger`); superseded as latest serving run by
+`12caee90354b` / MLflow `6246738419bf48f1a559f73563f85258` above.
+Published at Phase 5 landing: **5,620** site-day rows in `ml.fct_flood_risk` (PK
+`(site_key, target_date)`, idempotent upsert; now **5,640** rows after archive days
+advanced) and run metadata in `ml.flood_model_runs`.
+Unit tests at that time: `python -m pytest -q` → **24 passed** (now **41 passed**).
 
 ## Run
 
@@ -301,14 +439,21 @@ Key properties:
     overwrite the exact same host paths serving/API docs reference.
   - Postgres scores and run rows (`ml.fct_pm25_nowcast`, `ml.model_runs`,
     `ml.fct_flood_risk`, `ml.flood_model_runs`) are shared by both host and
-    Airflow runs, keyed by the respective `mlflow_run_id`.
+    Airflow runs. `ml.model_runs.run_id` and `ml.fct_pm25_nowcast.run_id` hold the
+    32-char `mlflow_run_id`; `ml.flood_model_runs` has a 12-hex `run_id` PK plus a
+    separate `mlflow_run_id` column, and `ml.fct_flood_risk.run_id` stores that
+    12-hex `run_id`.
   - `ml/mlruns-airflow` is also why Compose sets `GIT_PYTHON_REFRESH=quiet`
     (the slim Airflow image has no `git` binary or mounted `.git` directory).
-- **Idempotent Postgres writeback**: `ml.fct_pm25_nowcast`, `ml.model_runs`,
-  `ml.fct_flood_risk`, `ml.flood_model_runs` use `ON CONFLICT DO UPDATE` (or PK
-  insert for run IDs), so Airflow task retries never duplicate score rows. Run
-  tables (`ml.model_runs`, `ml.flood_model_runs`) accumulate run history;
-  serving always reads the latest `ORDER BY trained_at_utc DESC LIMIT 1`.
+- **Idempotent Postgres writeback**: `ml.fct_pm25_nowcast` (PK
+  `(location_key, target_at_utc)`), `ml.model_runs` (PK `run_id`), `ml.fct_flood_risk`
+  (PK `(site_key, target_date)`), `ml.flood_model_runs` (PK `run_id`) use
+  `ON CONFLICT DO UPDATE`, so Airflow task retries never duplicate score rows.
+  Fact tables accumulate non-overlapping older target timestamps/dates across runs
+  (`ml.fct_pm25_nowcast` 254 rows; `ml.fct_flood_risk` 5,640 rows currently), and
+  serving reads only the latest window (`ORDER BY target_at_utc DESC LIMIT 168`,
+  `DISTINCT ON (site_key) ... target_date DESC`, and
+  `ORDER BY trained_at_utc DESC LIMIT 1` on run tables).
 - **Role grants before cache warm / API reads**: `grant_roles` re-applies
   `SELECT` grants on `ml` to `hazard_app` (the API's read-only role) and
   `analyst` before `warm_cache` rebuilds the Redis snapshot (`TTL 3600s`).

@@ -22,6 +22,9 @@ logs/
 *.parquet
 airflow.db
 data/
+# Canonical district reference dataset is source code, not raw data output.
+!serving/api/src/data/
+!serving/api/src/data/*.json
 
 # Phase 4 generated ML artifacts (code stays tracked, outputs don't)
 ml/mlruns/
