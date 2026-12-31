@@ -203,7 +203,7 @@ def run_nepal_monsoon(
             f"inserted={result.inserted} sha={result.payload_sha256[:12]}"
         )
         cursor = chunk_end + timedelta(days=1)
-    wm.set("open_meteo_monsoon_archive", max(wm.get("open_meteo_monsoon_archive") or "", end.isoformat()))
+    wm.set("open_meteo_monsoon_archive", end.isoformat(), monotonic=True)
 
 
 def main() -> None:

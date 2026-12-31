@@ -25,6 +25,7 @@ data/
 
 # Phase 4 generated ML artifacts (code stays tracked, outputs don't)
 ml/mlruns/
+ml/mlruns-airflow/
 ml/artifacts/
 
 # Node / frontend

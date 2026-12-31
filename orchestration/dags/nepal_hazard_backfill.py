@@ -15,7 +15,7 @@ from airflow.models.param import Param
 from airflow.operators.bash import BashOperator
 from airflow.operators.python import PythonOperator
 
-DBT = "dbt build --project-dir /opt/airflow/warehouse --profiles-dir /opt/airflow/warehouse --target docker"
+DBT = "python /opt/airflow/scripts/run_dbt.py --target docker"
 
 
 def _validate_params(**context) -> None:
@@ -38,7 +38,7 @@ with DAG(
         "source": Param(
             "open_meteo_aq",
             type="string",
-            enum=["open_meteo_aq", "open_meteo_weather", "openaq"],
+            enum=["open_meteo_aq", "open_meteo_weather", "openaq", "nepal_monsoon"],
         ),
     },
     tags=["nepal", "backfill"],
@@ -57,8 +57,16 @@ with DAG(
         ),
     )
 
-    dbt_build = BashOperator(task_id="dbt_build", bash_command=DBT)
+    dbt_build = BashOperator(task_id="dbt_build", bash_command=DBT, pool="warehouse_dbt")
     quarantine = BashOperator(task_id="load_quarantine", bash_command="python -m data_quality.load_quarantine")
-    quality_gate = BashOperator(task_id="quality_gate", bash_command="python -m data_quality.check_gate")
+    # Monsoon backfills also enforce the monsoon domain probe (MN-01..06).
+    quality_gate = BashOperator(
+        task_id="quality_gate",
+        bash_command=(
+            "python -m data_quality.check_gate"
+            "{% if params.source == 'nepal_monsoon' %} && "
+            "python -m data_quality.check_gate --probe /opt/airflow/data_quality/monsoon_probe.sql{% endif %}"
+        ),
+    )
 
     validate_params >> backfill_collect >> dbt_build >> quarantine >> quality_gate

@@ -14,6 +14,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import os
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -237,7 +238,10 @@ def main() -> None:
     print(f"[train] selected models by holdout MAE: {selected}")
 
     ARTIFACTS.mkdir(parents=True, exist_ok=True)
-    mlflow.set_tracking_uri(MLRUNS.as_uri())
+    # MLFLOW_TRACKING_URI lets Linux containers keep a container-local MLflow
+    # file store (MLflow file store persists absolute OS-specific artifact
+    # URIs in meta.yaml, so a store created on Windows has file:///R:/... paths).
+    mlflow.set_tracking_uri(os.getenv("MLFLOW_TRACKING_URI") or MLRUNS.as_uri())
     mlflow.set_experiment("nepal-air-quality-nowcast")
     with mlflow.start_run(run_name=f"{MODEL_NAME}_{datetime.now(timezone.utc):%Y%m%dT%H%M%S}") as run:
         mlflow.log_param("model", MODEL_NAME)

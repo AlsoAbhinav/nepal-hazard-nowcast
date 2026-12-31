@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 import uuid
 import warnings
@@ -272,7 +273,7 @@ def run(threshold_mm: float, supervised_end_date: str) -> dict:
         "run_id": run_id,
     })
 
-    mlflow.set_tracking_uri(MLRUNS.as_uri())
+    mlflow.set_tracking_uri(os.getenv("MLFLOW_TRACKING_URI") or MLRUNS.as_uri())
     mlflow.set_experiment("nepal-flood-rainfall-trigger")
     with mlflow.start_run(run_name=f"flood_{cls_best_name}_{datetime.now(timezone.utc):%Y%m%dT%H%M%S}") as run_info:
         mlflow.log_param("threshold_mm", threshold_mm)

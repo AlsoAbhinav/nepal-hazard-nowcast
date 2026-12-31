@@ -71,7 +71,8 @@ services:
     image: hazard-airflow:2.10.5
     container_name: hazard-airflow
     restart: unless-stopped
-    command: standalone
+    entrypoint: ["/usr/local/bin/hazard-airflow-standalone"]
+    command: ["standalone"]
     environment:
       AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://${AIRFLOW_DB_USER:-airflow}:${AIRFLOW_DB_PASSWORD:-airflow}@postgres:5432/${AIRFLOW_DB:-airflow}
       AIRFLOW__CORE__EXECUTOR: LocalExecutor
@@ -81,9 +82,16 @@ services:
       PYTHONPATH: /opt/airflow:/opt/airflow/dags:/opt/airflow/collectors
       # Inside Docker, service names replace host localhost.
       POSTGRES_HOST: postgres
+      POSTGRES_DB: ${POSTGRES_DB:-hazard}
+      POSTGRES_USER: ${POSTGRES_USER:-hazard}
       PGPASSWORD: ${POSTGRES_PASSWORD:-hazard}
       MINIO_ENDPOINT: minio:9000
+      REDIS_URL: redis://redis:6379/0
       DBT_PROFILES_DIR: /opt/airflow/warehouse
+      # Separate container-side MLflow store (ml/mlruns-airflow on host bind mount);
+      # ml/mlruns was created on Windows with file:///R:/ artifact URIs.
+      MLFLOW_TRACKING_URI: file:///opt/airflow/ml/mlruns-airflow
+      GIT_PYTHON_REFRESH: quiet
     ports:
       - "${AIRFLOW_PORT:-8080}:8080"
     volumes:
@@ -92,9 +100,17 @@ services:
       - ../warehouse:/opt/airflow/warehouse
       - ../data_quality:/opt/airflow/data_quality
       - ../scripts:/opt/airflow/scripts
+      - ../ml:/opt/airflow/ml
+      - ../serving:/opt/airflow/serving
       - ../data:/opt/airflow/data
       - ../infra:/opt/airflow/infra:ro
       - airflow_logs:/opt/airflow/logs
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8080/health', timeout=5)"]
+      interval: 15s
+      timeout: 10s
+      retries: 12
+      start_period: 60s
     depends_on:
       postgres:
         condition: service_healthy
