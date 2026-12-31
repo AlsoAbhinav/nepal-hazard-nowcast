@@ -35,7 +35,7 @@ the read-only `hazard_app` role.
 | `GET /api/locations` | `gold.dim_location` points for the Leaflet map |
 | `GET /api/model` | latest `ml.model_runs` metadata and top SHAP features |
 | `GET /api/flood` | `flood` block (`run`, 10 latest `sites`, ~150-day `timeline`); `{}` if Phase 5 not trained yet |
-| `GET /api/brief.pdf` | `application/pdf` daily brief generated on demand with Node `pdfkit` (`Content-Disposition: inline; filename="nepal-hazard-daily-brief.pdf"`) |
+| `GET /api/brief.pdf` | `application/pdf` daily brief generated on demand with Node `pdfkit` (`Content-Disposition: inline; filename="nepal-safety-watch-brief.pdf"`) |
 
 `flood` is guarded by `to_regclass(...)` in both `cache_warmer.py` and the NestJS
 Postgres fallback (`loadFloodFromPostgres` also wraps flood queries in try/catch),
@@ -78,7 +78,7 @@ shows holdout metrics and top SHAP drivers from the latest training run.
   `http://localhost:3000/api/nowcast` still returns `flood` with 10 sites and
   151 timeline days.
 
-## UI modes
+## Historical UI modes (Phases 4-5; superseded 2026-12-31 - see below)
 
 Header buttons toggle between **Air quality (PM2.5)** (Kathmandu zoom 11) and
 **Flood / rainfall risk** (Nepal-wide zoom 7, recentered via a `useMap` effect
@@ -101,7 +101,7 @@ In Airflow's `nepal_hazard_daily`, the final task `warm_cache`
 model run is visible in `/api/nowcast`, `/api/flood` and the PDF brief immediately
 without manual cache clearing.
 
-The **Daily brief PDF** link in the React topbar opens `/api/brief.pdf` (proxied by
+The **Download PDF brief** link in the React topbar opens `/api/brief.pdf` (proxied by
 nginx to NestJS on `:3000`). `serving/api/src/brief.ts` builds the PDF in memory
 with `pdfkit` (A4, multi-page with repeated table headers and `Page X of Y`
 footers) and `NowcastController` returns it as a NestJS `StreamableFile`.
@@ -155,3 +155,54 @@ Contents (all real data, no mock numbers):
   `2026-12-30`, and no broken glyphs. Live `:5173` JS/CSS bundles include the
   `Daily brief PDF` link.
 
+## Current dashboard UI and security settings (verified 2026-12-31)
+
+The public display name is now **Nepal Safety Watch** (the repository slug is
+unchanged). The React app was redesigned for non-technical readers:
+
+- **Three tabs** (also shareable via `?tab=air` default, `?tab=rain`, `?tab=about`):
+  - **Air quality**: hero card showing forecast PM2.5 and US AQI category badge,
+    plain-language health advice, separate rows for **Forecast for**, **Latest
+    measurement used**, and **Latest real measurement** (each in **NPT** with UTC
+    below it - no bare `pending` as the headline), interactive SVG history chart
+    with `24h` / `48h` / `7 days` and `PM2.5` / `US AQI` toggles, Leaflet map of
+    `locations` with popups, and a **Data status** panel showing relative ages and
+    explaining source + pipeline lag in plain language.
+  - **Rain & landslide risk**: headline max heavy-rain probability and count of
+    high/very-high districts, interactive Leaflet district map (click a marker or
+    table row to select), per-district detail card (expected rain mm, today's rain,
+    7-day rain, soil moisture, risk band explanation), mean vs max probability
+    timeline chart, and a district table sorted by risk. Explicitly states these
+    are **rainfall-trigger model probabilities, not observed landslides or DFO warnings**.
+  - **How to read this**: plain-language explanation of data sources (Open-Meteo
+    gridded AQ is not a reference station), PM2.5/US AQI meaning, why data can
+    appear "behind real time", limits, and transparent model cards with top
+    features translated into plain words.
+- **Freshness labels**: status pills at the top compute relative age from
+  `Date.now()` ("Latest measurement: N min ago", "Dashboard updated: M min ago")
+  plus a source label. If `/api/nowcast` fails, the app falls back to
+  `demo-snapshot.json` (in `serving/web/public/`, copied into the web Docker image)
+  and labels it **"Source: Saved demo snapshot"** instead of pretending it is live.
+- **Build-time API base**: `VITE_API_BASE` (default `""`, i.e. same-origin `/api`)
+  lets a static build on GitHub Pages / Cloudflare Pages talk to a remote API.
+  `vite.config.ts` sets `base: './'` so relative asset paths and
+  `demo-snapshot.json` resolve both at domain root and under a repo subpath.
+
+### Environment variables (`serving/api/src/main.ts` and Compose)
+
+| Variable | Default | Effect |
+|---|---|---|
+| `PORT` | `3000` | API listen port (inside container). |
+| `CORS_ORIGINS` | unset (CORS disabled) | Comma-separated allowed origins (e.g. `https://nepal-safety-watch.pages.dev`). Never `*` with credentials; `credentials` is `false`. |
+| `TRUST_PROXY` | unset (off) | Set to `"1"` only when the API sits behind nginx (Compose sets `"1"` for `api`, which is bound to `127.0.0.1`). |
+| `DATABASE_URL` | local default | Postgres connection string; Compose uses read-only `hazard_app` via `${API_DATABASE_URL:-...}` (pool capped at 5 connections with timeouts). |
+| `REDIS_URL` | local default | Redis connection URL; falls back to Postgres on failure. |
+| `BIND_ADDR` (Compose) | `127.0.0.1` | Host bind address for Postgres, Redis, MinIO, Airflow, pgAdmin, and API ports. Web `5173` stays published on `0.0.0.0`. |
+| `VITE_API_BASE` (web build arg) | `""` | Build-time base URL of a remote API (leave empty for same-origin nginx proxy). |
+
+Verified on 2026-12-31: Docker rebuilds of `api` (NestJS 11) and `web` (Vite 6.4.6)
+pass; `npm audit` reports `0 vulnerabilities` in both packages; `/health`,
+`/api/nowcast`, `/api/history`, `/api/locations`, `/api/model`, `/api/flood`,
+`/api/brief.pdf` and `/demo-snapshot.json` all return `200`; `POST /api/nowcast`
+returns `405` on `:3000` and `403` via nginx; PDF endpoint rate limit returns
+`429` after 10 requests/min per IP directly on `:3000`.

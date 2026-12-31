@@ -33,6 +33,11 @@ export class NowcastService {
       connectionString:
         process.env.DATABASE_URL ??
         'postgres://hazard:hazard@localhost:5432/hazard',
+      max: 5,
+      connectionTimeoutMillis: 5000,
+      idleTimeoutMillis: 30000,
+      statement_timeout: 10000,
+      query_timeout: 12000,
     });
   }
 
@@ -67,7 +72,10 @@ export class NowcastService {
       await this.ensureRedisConnected();
       const cached = await this.redis.get(CACHE_KEY);
       if (cached) {
-        return { snapshot: JSON.parse(cached) as NowcastSnapshot, source: 'redis' };
+        const parsed: unknown = JSON.parse(cached);
+        if (parsed && typeof parsed === 'object' && 'latest' in parsed && 'history' in parsed) {
+          return { snapshot: parsed as NowcastSnapshot, source: 'redis' };
+        }
       }
     } catch {
       // Redis unavailable - serve from Postgres instead.
@@ -138,7 +146,8 @@ export class NowcastService {
 
   async getHistory(hours: number): Promise<Record<string, unknown>[]> {
     const snapshot = await this.getSnapshot();
-    const safe = Math.min(Math.max(Math.trunc(hours), 1), 168);
+    const finite = Number.isFinite(hours) ? hours : 48;
+    const safe = Math.min(Math.max(Math.trunc(finite), 1), 168);
     return snapshot.history.slice(-safe);
   }
 

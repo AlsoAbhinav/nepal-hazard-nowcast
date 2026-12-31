@@ -69,6 +69,13 @@ function fmtDate(v: unknown): string {
   return v.slice(0, 10);
 }
 
+function fmtNpt(v: unknown): string {
+  if (v === null || v === undefined || v === '') return 'n/a';
+  const d = v instanceof Date ? v : new Date(String(v));
+  if (Number.isNaN(d.getTime())) return String(v);
+  return new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Kathmandu', year: 'numeric', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', hour12: true }).format(d) + ' NPT';
+}
+
 function fmtTs(v: unknown): string {
   if (v instanceof Date && !Number.isNaN(v.getTime())) {
     return `${v.toISOString().slice(0, 19).replace('T', ' ')} UTC`;
@@ -182,8 +189,8 @@ export function buildDailyBriefPdf(input: BriefInput): Promise<Buffer> {
       margins: { top: 40, bottom: 44, left: PAGE_LEFT, right: PAGE_LEFT },
       bufferPages: true,
       info: {
-        Title: 'Nepal Hazard Nowcast - Daily Brief',
-        Author: 'Nepal Hazard Nowcast',
+        Title: 'Nepal Safety Watch - Daily Brief',
+        Author: 'Nepal Safety Watch',
         Subject: 'Kathmandu PM2.5 nowcast and Nepal monsoon heavy-rain trigger summary',
       },
     });
@@ -203,23 +210,29 @@ export function buildDailyBriefPdf(input: BriefInput): Promise<Buffer> {
 
     // Header banner
     doc.rect(0, 0, doc.page.width, 86).fill('#0f172a');
-    doc.font('Helvetica-Bold').fontSize(17).fillColor('#ffffff').text('Nepal Hazard Nowcast - Daily Brief', PAGE_LEFT, 20, {
+    doc.font('Helvetica-Bold').fontSize(17).fillColor('#ffffff').text('Nepal Safety Watch - Daily Brief', PAGE_LEFT, 20, {
       width: CONTENT_WIDTH,
       lineBreak: false,
     });
     doc.font('Helvetica').fontSize(8.5).fillColor('#cbd5e1').text(
-      `Generated: ${fmtTs(input.generatedAtUtc)}  |  Snapshot generated: ${fmtTs(snapshot.generated_at_utc)}`,
+      `Generated: ${fmtTs(input.generatedAtUtc)} (${fmtNpt(input.generatedAtUtc)})`,
       PAGE_LEFT,
       47,
       { width: CONTENT_WIDTH, lineBreak: false },
     );
     doc.text(
-      `Snapshot source: ${input.cacheSource.toUpperCase()} (Redis-first with Postgres fallback)`,
+      `Snapshot: ${fmtTs(snapshot.generated_at_utc)} (${fmtNpt(snapshot.generated_at_utc)})`,
       PAGE_LEFT,
       62,
       { width: CONTENT_WIDTH, lineBreak: false },
     );
-    doc.y = 96;
+    doc.text(
+      `Source: ${input.cacheSource.toUpperCase()} (Redis-first with Postgres fallback)`,
+      PAGE_LEFT,
+      75,
+      { width: CONTENT_WIDTH, lineBreak: false },
+    );
+    doc.y = 100;
     doc.x = PAGE_LEFT;
 
     noteBox(
@@ -258,14 +271,14 @@ export function buildDailyBriefPdf(input: BriefInput): Promise<Buffer> {
       doc,
       ['Field', 'Value'],
       [
-        ['Forecast target hour', fmtTs(latest.target_at_utc)],
-        ['Feature hour (inputs from)', fmtTs(latest.observed_at_utc)],
+        ['Forecast target hour', `${fmtNpt(latest.target_at_utc)} (${fmtTs(latest.target_at_utc)})`],
+        ['Feature hour (inputs from)', `${fmtNpt(latest.observed_at_utc)} (${fmtTs(latest.observed_at_utc)})`],
         ['Predicted PM2.5', `${fmtNum(latest.predicted_pm25, 2)} ug/m3`],
         ['Predicted US AQI (EPA band)', `${fmtNum(latest.predicted_us_aqi, 1)} (${aqiCat})`],
         ['Persistence baseline (last PM2.5)', `${fmtNum(latest.baseline_pm25, 2)} ug/m3`],
         [
           'Actual PM2.5 for target hour',
-          toNum(latest.actual_pm25) === null ? 'not yet observed / pending' : `${fmtNum(latest.actual_pm25, 2)} ug/m3`,
+          toNum(latest.actual_pm25) === null ? 'not observed yet at forecast time (source lags behind real time)' : `${fmtNum(latest.actual_pm25, 2)} ug/m3`,
         ],
         ['Model / run ID', `${fmtStr(model.model_name)} (${fmtStr(model.run_id)})`],
         ['Model trained at', fmtTs(model.trained_at_utc)],
@@ -358,7 +371,7 @@ export function buildDailyBriefPdf(input: BriefInput): Promise<Buffer> {
       doc.switchToPage(i);
       doc.page.margins.bottom = 0;
       doc.font('Helvetica').fontSize(7).fillColor('#64748b').text(
-        `Nepal Hazard Nowcast - local $0 pipeline - generated ${fmtTs(input.generatedAtUtc)}  |  Page ${i + 1} of ${range.count}`,
+        `Nepal Safety Watch - free public-data project - ${fmtNpt(input.generatedAtUtc)} - Page ${i + 1} of ${range.count}`,
         PAGE_LEFT,
         816,
         { width: CONTENT_WIDTH, align: 'center', lineBreak: false },

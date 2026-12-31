@@ -40,7 +40,7 @@ export class NowcastController {
     const buffer = await this.service.getDailyBriefPdf();
     return new StreamableFile(buffer, {
       type: 'application/pdf',
-      disposition: 'inline; filename="nepal-hazard-daily-brief.pdf"',
+      disposition: 'inline; filename="nepal-safety-watch-brief.pdf"',
     });
   }
 }

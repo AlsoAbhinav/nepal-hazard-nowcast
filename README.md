@@ -9,6 +9,56 @@
 APIs → immutable bronze raw files → dbt builds silver/gold tables in Postgres →
 Airflow schedules runs → ML writes risk scores back to Postgres → Redis → API → React map.
 
+## Public name and $0 hosting plan
+
+**Recommended public name: Nepal Safety Watch.** It is short, easy to say and
+spell out loud, and tells non-technical people immediately what it is about
+(safety in Nepal - air and rain), without sounding like an official government
+agency. The React dashboard and PDF brief now use this public name; the GitHub
+repository slug (`nepal-hazard-nowcast`) and Python package/module names are
+unchanged so existing links and imports keep working.
+
+### $0 hosting options (recommendations - not yet deployed to a public URL)
+
+We have not published a public URL yet, so no public link is claimed here. Two
+honest ways to host it for **$0**:
+
+1. **Full live site (live API, Redis, Postgres, on-demand PDF) - recommended if your laptop stays on:**
+   run the `serving` Docker profile locally and put a free **Cloudflare Tunnel**
+   in front of the web container only (`http://localhost:5173`).
+   - Start: `docker compose --env-file infra/.env -f infra/docker-compose.yml --profile serving up -d --build`
+   - Quick free test tunnel (gives a temporary `https://*.trycloudflare.com` URL):
+     `cloudflared tunnel --url http://localhost:5173`
+   - Named subdomain on your own domain: configure a Cloudflare Tunnel ingress
+     rule pointing e.g. `safetywatch.yourdomain.com` to `http://localhost:5173`.
+   - Why this works cleanly here: nginx inside `web` proxies `/api/*` and
+     `/health` to the API container, and serves the app + `demo-snapshot.json`
+     from the same origin - **no CORS needed, HTTPS provided by Cloudflare**.
+   - Never expose Postgres, Redis, MinIO, or Airflow through the tunnel. They
+     are already bound to `127.0.0.1` on the host (see `SECURITY.md`).
+   - Limitation: if your laptop is off or asleep, the site goes offline.
+
+2. **Always-on static site ($0, independent of your laptop): Cloudflare Pages or GitHub Pages.**
+   - Build the SPA: `cd serving/web && npm ci && npm run build` (`base: './'` is
+     configured in `vite.config.ts` so it works on both root domains and GitHub
+     project subpaths like `/nepal-hazard-nowcast/`).
+   - Publish `serving/web/dist` on **Cloudflare Pages** (suggested hostname:
+     `nepal-safety-watch.pages.dev`) or **GitHub Pages** (suggested URL:
+     `https://alsoabhinav.github.io/nepal-hazard-nowcast/`).
+   - How data works on static hosting: `/api/nowcast` is not present, so the app
+     automatically falls back to `demo-snapshot.json` (generated from a real
+     pipeline snapshot, included in `serving/web/public/`) and clearly displays
+     **"Source: Saved demo snapshot"** plus the snapshot's real timestamp. No fake
+     "live" claim is shown.
+   - To keep a static site fresh: regenerate `serving/web/public/demo-snapshot.json`
+     from Redis after real pipeline runs (`serving/cache_warmer.py` output) and
+     redeploy. Note: `/api/brief.pdf` is a live server feature - in static/demo
+     mode the UI replaces the PDF button with a "View source on GitHub" link
+     instead of showing a broken link.
+   - Hybrid option (static frontend + live API): build `web` with
+     `VITE_API_BASE=https://your-tunnel-host` and set `CORS_ORIGINS=https://your-pages-origin`
+     on the API. Leave `CORS_ORIGINS` empty for same-origin deployments.
+
 ## Stack (all $0, runs locally on your laptop via Docker)
 
 | Layer | Tool | Where it lives |
@@ -44,6 +94,8 @@ After the first run, build the custom Airflow image once:
 | pgAdmin (optional) | 5050 |
 | NestJS API (Phase 4, `serving` profile) | 3000 |
 | React + Leaflet map (Phase 4, `serving` profile) | 5173 |
+
+Except for the web UI (`5173`), these ports are bound to `127.0.0.1` only by default (override with `BIND_ADDR` in `infra/.env`); see `SECURITY.md`.
 
 Airflow `standalone` prints a generated admin password in its logs:
 `docker compose --env-file infra\.env -f infra\docker-compose.yml logs airflow`
@@ -389,6 +441,86 @@ pulls with different date ranges (or slightly revised hours) have different
 rows on their natural key (`site_key, observed_at_utc` or
 `latitude, longitude, observed_at_utc`) keeping `fetched_at` latest. Both layers
 were observed live during Phase 5 backfill.
+
+## Serving, freshness & security verification (2026-12-31)
+
+All items below were run and checked locally on 2026-12-31 against the live stack.
+
+### Why the forecast used to look "behind real time" (and what changed)
+
+Earlier the UI showed something like `Predicted PM2.5 29.5, US AQI 157 for 2026-12-31 08:00 UTC, Last actual: pending`.
+Diagnosis from the live database and Redis snapshot:
+- `08:00 UTC` is **1:45 PM Nepal Standard Time (NPT, UTC+5:45)**. Showing only UTC
+  made the target time look wrong to a reader checking local clock time.
+- `predicted_pm25` for `target_at_utc` is a **forecast** made from features at
+  `observed_at_utc` (one hour earlier). For the target hour itself, `actual_pm25`
+  is legitimately `null` ("pending") because that hour's observation has not been
+  published by the source yet - Open-Meteo's air-quality feed also lags wall-clock
+  time by roughly an hour.
+- The snapshot and scores themselves were real (`generated_at_utc` matched the
+  `cache_warmer` run and `run_id` matched the latest model run); the presentation
+  mixed the forecast hour and the missing future actual on one line without
+  explaining the source lag or local time.
+
+Fixes now live:
+- Rebuilt React UI (**Nepal Safety Watch**) with three plain-language tabs:
+  **Air quality**, **Rain & landslide risk**, and **How to read this**
+  (deep-linkable via `?tab=rain` and `?tab=about`).
+- Shows **Nepal time (NPT)** first and UTC alongside it for the forecast target,
+  feature hour, and latest real measurement separately - never a bare "pending"
+  as the main number. The latest real measurement (`28.5 µg/m³`, Moderate, for
+  `07:00 UTC` / `12:45 pm NPT` at verification time) is shown next to the forecast
+  (`29.5 µg/m³`, US AQI `157`, for `08:00 UTC` / `1:45 pm NPT`).
+- Top status pills show relative ages computed against the visitor's clock
+  ("Latest measurement: 66 min ago", "Dashboard updated: 14 min ago"), a
+  **Data status** panel explains source/pipeline lag explicitly, and a
+  **How to read this** tab explains PM2.5, US AQI, rainfall-trigger probabilities,
+  and non-official-warning limits in plain language.
+- Interactive SVG charts (24h / 48h / 7-day range switch and PM2.5 / US AQI metric
+  toggle; rain-risk timeline), clickable district risk map + sortable table with
+  district detail panel, location popups, and plain-English model cards
+  (MAE vs persistence baseline, PR-AUC vs base rate, top features in plain words).
+- Static fallback: if `/api/nowcast` is unreachable, the UI loads
+  `demo-snapshot.json` and labels the source **"Saved demo snapshot"**.
+- PDF brief (`GET /api/brief.pdf`) updated to **Nepal Safety Watch - Daily Brief**,
+  filename `nepal-safety-watch-brief.pdf`, NPT + UTC timestamps, and plain wording
+  `"not observed yet at forecast time (source lags behind real time)"` instead of
+  `"pending"`.
+
+### Security hardening verified
+
+- Upgraded `@nestjs/common`, `@nestjs/core`, `@nestjs/platform-express` to `^11`
+  and `vite` to `^6.4.6`. Both `serving/api` and `serving/web` report
+  **`npm audit` -> found 0 vulnerabilities** (full audit, including dev deps).
+  Both Dockerfiles now use `npm ci` with committed lockfiles.
+- API: CORS off by default (allowlist via `CORS_ORIGINS`), `X-Powered-By` off,
+  security headers (`nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy`,
+  `Permissions-Policy`, `Cache-Control: no-store`, `Cross-Origin-Resource-Policy`),
+  read-only HTTP method guard (`405` on non-GET/HEAD/OPTIONS to `/api/*`), per-IP
+  rate limiting (180/min general, 10/min PDF), Postgres pool `max: 5` with
+  connection/statement/query timeouts, `/api/history` non-finite `hours` guard,
+  and cached-snapshot shape validation before serving from Redis.
+- nginx: security headers including a strict `Content-Security-Policy`,
+  `server_tokens off`, `limit_except` method blocks (`403` for POST), nginx
+  `limit_req` zones for `/api/` and `/api/brief.pdf`, and `client_max_body_size` limits.
+- Docker ports: Postgres, Redis, MinIO, Airflow, pgAdmin, and the API now bind to
+  `127.0.0.1` by default (`BIND_ADDR` override supported); only the web UI on
+  `5173` is published on `0.0.0.0`. Containers were recreated and verified healthy.
+- Verified negative/positive checks on running Docker containers:
+  `GET /health` `200` (`redis: true, postgres: true`), `/api/nowcast` `200`
+  (`predicted_pm25` 29.5, 10 flood sites), `/api/brief.pdf` `200` (`application/pdf`,
+  2 pages, hex-decoded stream confirms `Nepal Safety Watch - Daily Brief`,
+  `1:45 pm NPT (2026-12-31 08:00:00 UTC)`, and `Page 1 of 2` footer),
+  `POST /api/nowcast` -> `405` on `:3000` and `403` via nginx, evil `Origin`
+  header gets no `Access-Control-Allow-Origin`, 14 rapid PDF calls to `:3000`
+  return `10 x 200` then `4 x 429`, `/api/history?hours=abc` returns `200` with
+  48 rows.
+- Headless Chrome rendered `http://localhost:5173/`, `?tab=rain`, and `?tab=about`
+  with live API data, OpenStreetMap tiles loading under CSP, charts, district
+  cards, and all three tabs' content present in the DOM.
+- `pytest -q` -> **37 passed**.
+
+See `SECURITY.md` for the full security checklist and remaining caveats.
 
 ## Data sources & reproducibility
 
