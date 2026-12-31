@@ -1,6 +1,7 @@
 import { Injectable, ServiceUnavailableException } from '@nestjs/common';
 import Redis from 'ioredis';
 import { Pool } from 'pg';
+import { BriefWarehouseStats, buildDailyBriefPdf } from './brief';
 
 const CACHE_KEY = 'hazard:nowcast:snapshot';
 
@@ -17,6 +18,7 @@ export interface NowcastSnapshot {
 export class NowcastService {
   private readonly redis: Redis;
   private readonly pool: Pool;
+  private redisReadyPromise: Promise<unknown> | null = null;
 
   constructor() {
     this.redis = new Redis(process.env.REDIS_URL ?? 'redis://localhost:6379/0', {
@@ -44,12 +46,31 @@ export class NowcastService {
     };
   }
 
-  async getSnapshot(): Promise<NowcastSnapshot> {
+  // With lazyConnect + enableOfflineQueue=false, the first command right after
+  // process start is rejected while ioredis is still connecting. Await the
+  // initial handshake once so Redis-first reads work from the very first call.
+  private async ensureRedisConnected(): Promise<void> {
+    if (this.redis.status === 'ready') return;
+    if (!this.redisReadyPromise) {
+      this.redisReadyPromise = this.redis.connect().finally(() => {
+        this.redisReadyPromise = null;
+      });
+    }
+    await this.redisReadyPromise;
+  }
+
+  private async resolveSnapshot(): Promise<{
+    snapshot: NowcastSnapshot;
+    source: 'redis' | 'postgres';
+  }> {
     try {
+      await this.ensureRedisConnected();
       const cached = await this.redis.get(CACHE_KEY);
-      if (cached) return JSON.parse(cached) as NowcastSnapshot;
+      if (cached) {
+        return { snapshot: JSON.parse(cached) as NowcastSnapshot, source: 'redis' };
+      }
     } catch {
-      // Redis unavailable — serve from Postgres instead.
+      // Redis unavailable - serve from Postgres instead.
     }
     const snapshot = await this.loadFromPostgres();
     try {
@@ -57,7 +78,62 @@ export class NowcastService {
     } catch {
       // Cache write is best-effort.
     }
-    return snapshot;
+    return { snapshot, source: 'postgres' };
+  }
+
+  async getSnapshot(): Promise<NowcastSnapshot> {
+    return (await this.resolveSnapshot()).snapshot;
+  }
+
+  async getDailyBriefPdf(): Promise<Buffer> {
+    const { snapshot, source } = await this.resolveSnapshot();
+    const warehouse = await this.loadBriefWarehouseStats();
+    return buildDailyBriefPdf({
+      generatedAtUtc: new Date().toISOString(),
+      cacheSource: source,
+      snapshot: snapshot as unknown as Record<string, unknown>,
+      warehouse,
+    });
+  }
+
+  private async loadBriefWarehouseStats(): Promise<BriefWarehouseStats | null> {
+    try {
+      const [aq, monsoon, quar, scored] = await Promise.all([
+        this.pool.query(
+          `SELECT max(observed_date)::text AS max_date,
+                  max(last_ingested_at) AS last_ingested_at,
+                  count(*)::int AS n_rows
+           FROM gold.fct_daily_air_quality_summary`,
+        ),
+        this.pool.query(
+          `SELECT max(rain_date)::text AS max_date,
+                  max(ingested_at) AS last_ingested_at,
+                  count(*)::int AS n_rows
+           FROM gold.fct_monsoon_daily_rainfall`,
+        ),
+        this.pool.query(`SELECT count(*)::int AS n FROM quality.quarantine_rows`),
+        this.pool.query(`SELECT max(scored_at_utc) AS ts FROM ml.fct_pm25_nowcast`),
+      ]);
+      return {
+        aqMaxObservedDate: aq.rows[0]?.max_date ?? null,
+        aqLastIngestedAt: aq.rows[0]?.last_ingested_at
+          ? new Date(aq.rows[0].last_ingested_at).toISOString()
+          : null,
+        aqDailyRows: aq.rows[0]?.n_rows ?? null,
+        monsoonMaxRainDate: monsoon.rows[0]?.max_date ?? null,
+        monsoonLastIngestedAt: monsoon.rows[0]?.last_ingested_at
+          ? new Date(monsoon.rows[0].last_ingested_at).toISOString()
+          : null,
+        monsoonDailyRows: monsoon.rows[0]?.n_rows ?? null,
+        quarantinedRows: quar.rows[0]?.n ?? null,
+        pm25LastScoredAt: scored.rows[0]?.ts
+          ? new Date(scored.rows[0].ts).toISOString()
+          : null,
+      };
+    } catch {
+      // Brief still renders model sections from cache even if one stat table is missing.
+      return null;
+    }
   }
 
   async getHistory(hours: number): Promise<Record<string, unknown>[]> {
@@ -111,6 +187,7 @@ export class NowcastService {
 
   private async pingRedis(): Promise<boolean> {
     try {
+      await this.ensureRedisConnected();
       return (await this.redis.ping()) === 'PONG';
     } catch {
       return false;

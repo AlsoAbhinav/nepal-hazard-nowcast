@@ -64,6 +64,11 @@ td:last-child { text-align: right; font-variant-numeric: tabular-nums; }
 }
 .mode-switch button.active { background: #0284c7; border-color: #38bdf8; color: #fff; font-weight: 600; }
 .mode-switch button:disabled { opacity: 0.45; cursor: not-allowed; }
+.brief-link {
+  background: #0f172a; color: #38bdf8; border: 1px solid #334155;
+  border-radius: 6px; padding: 7px 12px; font-size: 0.8rem; text-decoration: none;
+}
+.brief-link:hover { border-color: #38bdf8; }
 
 .flood-main { grid-template-columns: 470px 1fr; }
 .notice {

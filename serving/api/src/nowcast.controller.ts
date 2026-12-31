@@ -1,4 +1,4 @@
-import { Controller, Get, Query } from '@nestjs/common';
+import { Controller, Get, Query, StreamableFile } from '@nestjs/common';
 import { NowcastService } from './nowcast.service';
 
 @Controller()
@@ -33,5 +33,14 @@ export class NowcastController {
   @Get('api/flood')
   flood() {
     return this.service.getFlood().then((f) => f ?? {});
+  }
+
+  @Get('api/brief.pdf')
+  async briefPdf(): Promise<StreamableFile> {
+    const buffer = await this.service.getDailyBriefPdf();
+    return new StreamableFile(buffer, {
+      type: 'application/pdf',
+      disposition: 'inline; filename="nepal-hazard-daily-brief.pdf"',
+    });
   }
 }

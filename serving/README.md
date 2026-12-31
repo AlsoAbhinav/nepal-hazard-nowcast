@@ -1,4 +1,4 @@
-# Redis cache, NestJS API, React + Leaflet map (Phases 4b & 5)
+# Redis cache, NestJS API, React + Leaflet map (Phases 4b, 5 & 6)
 
 ```
 ml.fct_pm25_nowcast + ml.model_runs + gold.dim_location   (Postgres, Phase 4)
@@ -35,6 +35,7 @@ the read-only `hazard_app` role.
 | `GET /api/locations` | `gold.dim_location` points for the Leaflet map |
 | `GET /api/model` | latest `ml.model_runs` metadata and top SHAP features |
 | `GET /api/flood` | `flood` block (`run`, 10 latest `sites`, ~150-day `timeline`); `{}` if Phase 5 not trained yet |
+| `GET /api/brief.pdf` | `application/pdf` daily brief generated on demand with Node `pdfkit` (`Content-Disposition: inline; filename="nepal-hazard-daily-brief.pdf"`) |
 
 `flood` is guarded by `to_regclass(...)` in both `cache_warmer.py` and the NestJS
 Postgres fallback (`loadFloodFromPostgres` also wraps flood queries in try/catch),
@@ -91,3 +92,66 @@ since Leaflet ignores `center` prop changes after mount). The flood view shows:
 - Explicit notice that scores are rainfall-trigger model outputs, not official
   DFO warnings or landslide occurrence predictions, and that the latest archive
   dates are winter (dry).
+
+## Phase 6: PDF daily brief (`GET /api/brief.pdf`) and cache warm
+
+In Airflow's `nepal_hazard_daily`, the final task `warm_cache`
+(`python -m serving.cache_warmer`) runs after both model retrains and
+`grant_roles`, overwriting `hazard:nowcast:snapshot` with `TTL 3600s`. A new
+model run is visible in `/api/nowcast`, `/api/flood` and the PDF brief immediately
+without manual cache clearing.
+
+The **Daily brief PDF** link in the React topbar opens `/api/brief.pdf` (proxied by
+nginx to NestJS on `:3000`). `serving/api/src/brief.ts` builds the PDF in memory
+with `pdfkit` (A4, multi-page with repeated table headers and `Page X of Y`
+footers) and `NowcastController` returns it as a NestJS `StreamableFile`.
+
+Contents (all real data, no mock numbers):
+- Header with generation time, snapshot `generated_at_utc` and whether the
+  snapshot came from `REDIS` or `POSTGRES` fallback.
+- Explicit scope/limitation box: model outputs, **not** official Nepal DFO
+  warnings, rainfall-trigger (not observed landslide) labels, ERA5-Land archive
+  delay, gridded Open-Meteo AQ (not a reference station), UTC timestamps.
+- **Warehouse freshness and quarantine** queried live from Postgres by the
+  `hazard_app` role: `gold.fct_daily_air_quality_summary` max `observed_date` /
+  `last_ingested_at` / row count, `gold.fct_monsoon_daily_rainfall` max `rain_date`
+  / `ingested_at` / row count, max `ml.fct_pm25_nowcast.scored_at_utc`, and
+  `quality.quarantine_rows` count. (If any stat query fails, the brief renders
+  from the snapshot with an explicit "unavailable" row rather than 500ing.)
+- **Kathmandu PM2.5 nowcast**: target/feature hour, predicted PM2.5 and US AQI
+  category, persistence baseline, latest model name/run ID/trained time,
+  holdout MAE vs persistence MAE, RMSE/R², train/test rows, top 5 SHAP features.
+- **Monsoon heavy-rain trigger**: threshold mm, classifier/regressor names,
+  holdout window, PR-AUC vs prior base rate, Brier/skill, 24h rain MAE vs
+  persistence, and all 10 district sites sorted by `prob_heavy_rain` with target
+  date, expected mm, observed rain, soil moisture and probability band
+  (low <0.20, moderate 0.20–0.49, high 0.50–0.79, extreme ≥0.80).
+
+### Cold-start Redis fix and reproducible API builds
+
+- Previously `ioredis` used `lazyConnect: true` + `enableOfflineQueue: false`, so
+  the *first* request right after API process start failed its Redis command
+  while the socket was still connecting and silently fell back to Postgres
+  (`/health` returned `redis:false` on call 1 and `redis:true` on call 2).
+  `NowcastService.ensureRedisConnected()` now awaits the initial connection
+  handshake once before `get`/`ping`, so the very first `/health` and
+  `/api/brief.pdf` calls after a container restart use Redis (`redis:true`).
+  Postgres fallback still works when Redis is genuinely unreachable.
+- `serving/api/Dockerfile` now copies `package-lock.json` and runs `npm ci`
+  (lockfile-pinned `pdfkit` + `@types/pdfkit`). Host `tsc` build (`npm run build`
+  in `serving/api`) and Docker builds both pass.
+
+### Verified after the 2026-12-31 Airflow clean run
+
+- `warm_cache` from `manual__2026-12-31T05:54:37+00:00` wrote
+  `hazard:nowcast:snapshot` (`TTL 3600s`, `bytes=63397`, model run
+  `161c85fab32c4cef85aeffbd13a7bfcb`). `/api/nowcast` and `/api/brief.pdf` then
+  served that exact run ID from Redis (`Snapshot source: REDIS`).
+- `/api/brief.pdf` via both `:3000` and nginx `:5173` returned `200
+  application/pdf`, 2 A4 pages with `Page 1 of 2` / `Page 2 of 2` footers (footer
+  margin set to 0 during footer drawing so pdfkit does not append blank pages).
+  FlateDecode stream inspection confirmed the new model run ID, `5.50 vs 8.77
+  ug/m3` holdout MAE, `55` quarantine rows, all 10 districts sorted for
+  `2026-12-30`, and no broken glyphs. Live `:5173` JS/CSS bundles include the
+  `Daily brief PDF` link.
+

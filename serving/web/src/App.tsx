@@ -232,6 +232,15 @@ export default function App() {
           >
             Flood / rainfall risk {flood ? '' : '(not trained)'}
           </button>
+          <a
+            className="brief-link"
+            href="/api/brief.pdf"
+            target="_blank"
+            rel="noreferrer"
+            title="Download PDF daily brief generated from current snapshot and warehouse freshness stats"
+          >
+            Daily brief PDF
+          </a>
         </div>
       </header>
       <main className={mode === 'flood' ? 'flood-main' : ''}>

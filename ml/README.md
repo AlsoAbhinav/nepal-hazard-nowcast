@@ -93,8 +93,9 @@ Unit tests: `python -m pytest -q` → `16 passed`.
 - Open-Meteo air quality is a model-assimilated gridded product, not a
   calibrated ground reference station; OpenAQ ground sensors are joined in
   `silver.int_openaq_observations` but are sparse in this window.
-- Retraining is manual for air quality (and Phase 5 monsoon) until Phase 6 wires
-  model retraining into Airflow.
+- Scheduled retraining is wired into Airflow (`nepal_hazard_daily`, tasks
+  `train_pm25` and `train_flood`); manual `python -m ml.train` remains available
+  from `.venv` on the host.
 
 ---
 
@@ -259,3 +260,56 @@ python -m serving.cache_warmer
 - `elevation_m` is Open-Meteo grid-cell elevation, not exact point station height.
 - SHAP explains the LGBM reference classifier, not the selected `logreg` winner
   (stated explicitly in UI).
+
+---
+
+# Phase 6 — Automated gated retraining in Airflow
+
+Both models now retrain automatically inside `nepal_hazard_daily` (Airflow
+container `hazard-airflow:2.10.5`, LocalExecutor):
+
+```
+quality_gate (41-check + 6-check monsoon probes)
+  -> freshness_check (data_quality/check_freshness.py, --max-age-hours 6)
+  -> train_pm25   (python -m ml.train)
+  -> train_flood  (python -m ml.train_flood)
+  -> grant_roles  (scripts/grant_roles.sql)
+  -> warm_cache   (python -m serving.cache_warmer)
+```
+
+Key properties:
+
+- **Hard data gates before fitting**: `quality_gate` must pass both probes and
+  `freshness_check` must confirm all 4 required collectors polled within 6 hours.
+  Both trainers *also* re-run their SQL probes internally before fitting.
+- **Sequential trainers**: `train_pm25` then `train_flood` share one MLflow
+  file store; running them in series avoids concurrent MLflow file-store
+  metadata writes.
+- **MLflow store separation (cross-OS artifact URIs)**: MLflow's local file
+  store persists an absolute `file://` `artifact_location` in each experiment's
+  `meta.yaml`. A store created on Windows (`file:///R:/Data%20...`) therefore
+  fails `mlflow.log_artifact` inside a Linux container (`Permission denied:
+  '/R:'` — hit and verified during the first Phase 6 Airflow run). Host runs
+  keep `ml/mlruns`; Airflow runs set
+  `MLFLOW_TRACKING_URI=file:///opt/airflow/ml/mlruns-airflow`
+  (`ml/mlruns-airflow/` on host, gitignored). Inspect either store with
+  `mlflow ui --backend-store-uri ml/mlruns-airflow` (or `ml/mlruns`).
+- **Shared outputs despite separate MLflow metadata**:
+  - Model bundles, SHAP CSV/PNG and `metrics.json` are written **directly** to
+    `ml/artifacts/` and `ml/artifacts/flood/` via `joblib`/`write_text`, which
+    are bind-mounted (`../ml:/opt/airflow/ml`) — Airflow-produced bundles
+    overwrite the exact same host paths serving/API docs reference.
+  - Postgres scores and run rows (`ml.fct_pm25_nowcast`, `ml.model_runs`,
+    `ml.fct_flood_risk`, `ml.flood_model_runs`) are shared by both host and
+    Airflow runs, keyed by the respective `mlflow_run_id`.
+  - `ml/mlruns-airflow` is also why Compose sets `GIT_PYTHON_REFRESH=quiet`
+    (the slim Airflow image has no `git` binary or mounted `.git` directory).
+- **Idempotent Postgres writeback**: `ml.fct_pm25_nowcast`, `ml.model_runs`,
+  `ml.fct_flood_risk`, `ml.flood_model_runs` use `ON CONFLICT DO UPDATE` (or PK
+  insert for run IDs), so Airflow task retries never duplicate score rows. Run
+  tables (`ml.model_runs`, `ml.flood_model_runs`) accumulate run history;
+  serving always reads the latest `ORDER BY trained_at_utc DESC LIMIT 1`.
+- **Role grants before cache warm / API reads**: `grant_roles` re-applies
+  `SELECT` grants on `ml` to `hazard_app` (the API's read-only role) and
+  `analyst` before `warm_cache` rebuilds the Redis snapshot (`TTL 3600s`).
+

@@ -17,10 +17,10 @@ Airflow schedules runs → ML writes risk scores back to Postgres → Redis → 
 | Bronze (raw lake) | Envelope JSON files partitioned by `source/date` | MinIO object store (local Docker, bucket `hazard-bronze`) + `data/bronze/` mirror |
 | Ingest + source of truth | `bronze.raw_ingest` (JSONB `payload` + `payload_sha256` + metadata) — **what dbt reads** | Postgres |
 | Warehouse (silver/gold) | Typed dbt models / star schema (PostGIS) | PostgreSQL 15 + PostGIS (local Docker) |
-| Quality | dbt tests + `data_quality_probe.sql` (41 checks) + `monsoon_probe.sql` (6 checks, Phase 5) | runs against Postgres |
-| Orchestration | Airflow (standalone, LocalExecutor) | local Docker (metadata in its own Postgres DB) |
-| ML | LightGBM + scikit-learn baselines, MLflow tracking, SHAP | local Python |
-| Serving | Redis, NestJS, React + Leaflet (pdfkit daily brief is **Phase 6, planned**) | local Docker |
+| Quality | dbt tests + `data_quality_probe.sql` (41 checks) + `monsoon_probe.sql` (6 checks) + `check_freshness.py` poll-freshness gate | runs against Postgres / watermark state |
+| Orchestration | Airflow (standalone, LocalExecutor; `warehouse_dbt` 1-slot pool + Postgres advisory lock on dbt builds) | local Docker (metadata in its own Postgres DB) |
+| ML | LightGBM + scikit-learn baselines, MLflow tracking, SHAP (retrained in Airflow after gates) | Airflow container + local `.venv` |
+| Serving | Redis, NestJS (`pdfkit` daily brief `GET /api/brief.pdf`), React + Leaflet | local Docker (`serving` profile) |
 
 ## Quickstart
 
@@ -56,7 +56,7 @@ Airflow `standalone` prints a generated admin password in its logs:
 - [x] **Airflow orchestration** — custom Airflow image, daily DAG + bounded backfill DAG, hard quality-gate task
 - [x] **Air-quality nowcast + serving** — PM2.5/AQI models, MLflow tracking, Redis snapshot, NestJS API, React/Leaflet map
 - [x] **Monsoon heavy-rain model** — rainfall-trigger classification and rainfall regression for 10 Nepal sites (not official warnings or direct landslide labels)
-- [ ] **Next** — automated retraining in Airflow, pdfkit daily brief, expanded docs
+- [x] **Phase 6 integration + serving brief** — gated automated retraining of both models in Airflow (13-task `nepal_hazard_daily`), dbt pool + advisory-lock serialization, poll-freshness gate, `pdfkit` daily brief (`GET /api/brief.pdf` + UI download link), expanded docs
 
 
 ## Warehouse build & quality gate
@@ -65,7 +65,9 @@ All commands from the repo root with `.venv` active:
 
 ```powershell
 dbt debug --project-dir warehouse --profiles-dir warehouse
-dbt build --project-dir warehouse --profiles-dir warehouse
+# Prefer the advisory-lock wrapper for builds so a host build can never collide
+# with an Airflow dbt_build on <model>__dbt_tmp relations:
+python scripts\run_dbt.py --target dev
 python -m data_quality.load_quarantine
 Get-Content data_quality\data_quality_probe.sql -Raw | `
   docker compose --env-file infra\.env -f infra\docker-compose.yml exec -T postgres `
@@ -87,27 +89,28 @@ What gets built in Postgres (Phase 2 scope — Phase 5 adds a 7th `stg_` model a
   copied to `quality.quarantine_rows`, and excluded from gold — that's the quality
   gate doing its job on real vendor behaviour.
 
-## Airflow orchestration
+## Airflow orchestration (end-to-end gated ML in Phase 6)
 
 All Docker commands from the repo root:
 
 ```powershell
 docker compose --env-file infra\.env -f infra\docker-compose.yml build airflow
 docker compose --env-file infra\.env -f infra\docker-compose.yml up -d --wait airflow
+# Real scheduler run (uses warehouse_dbt pool + LocalExecutor):
 docker compose --env-file infra\.env -f infra\docker-compose.yml exec -T airflow `
-  airflow dags test nepal_hazard_daily 2026-12-25
+  airflow dags trigger nepal_hazard_daily
 ```
 
-`orchestration/dags/nepal_hazard_daily.py` wires parallel collectors → `dbt build
---target docker` → `load_quarantine` → `check_gate` → `grant_roles`;
-`nepal_hazard_backfill.py` is a manual, 30-day-capped backfill. Details and
-trigger commands: `orchestration/README.md`.
+`orchestration/dags/nepal_hazard_daily.py` runs **13 tasks**: 5 parallel collectors →
+`dbt_build` (via `scripts/run_dbt.py`, Postgres advisory lock, `warehouse_dbt` 1-slot
+pool) → `load_quarantine` → `quality_gate` (41-check + 6-check monsoon probes) →
+`freshness_check` (poll timestamps in `data/state/watermarks.json`, not
+`max(fetched_at)` which stalls on deduplicated payloads) → `train_pm25` →
+`train_flood` → `grant_roles` → `warm_cache` (Redis snapshot TTL 3600s).
 
-Verified baseline (Phase 3): `nepal_hazard_daily` 8/8 tasks
-SUCCESS (`dbt build` 45/45, gate `41 PASS / 0 SKIP / 0 FAIL`);
-`nepal_hazard_backfill` 5/5 SUCCESS. In Phase 5 `nepal_hazard_daily` expands to
-**9 tasks** (adds `collect_monsoon_rain`) and `quality_gate` runs **both**
-probes (`41`-check and `6`-check monsoon gate).
+`nepal_hazard_backfill.py` is a manual, 30-day-capped backfill supporting
+`open_meteo_aq`, `open_meteo_weather`, `openaq` and `nepal_monsoon`, sharing the
+same dbt pool + advisory lock. Details: `orchestration/README.md`.
 
 ## Air-quality nowcast model & serving
 
@@ -187,8 +190,8 @@ Verified results (2026-12-29):
   (persistence R² -0.321).
 - Published **5,620** site-day rows to `ml.fct_flood_risk` (PK `(site_key, target_date)`)
   + run metrics to `ml.flood_model_runs`; MLflow run `5a2a955bf39b417fbb8b698b19953f6b`.
-- `pytest -q` → **24 passed** (causality/future-tamper, target gap safety,
-  global-date split non-overlap, risk band boundaries).
+- `pytest -q` at Phase 5 → **24 passed** (causality/future-tamper, target gap safety,
+  global-date split non-overlap, risk band boundaries; Phase 6 brings suite total to **37**).
 - Airflow `nepal_hazard_daily` (9 tasks, unpaused): **9/9 tasks SUCCESS** on run
   `scheduled__2026-12-28T00:00:00+00:00` (all 9 finished 15:29–15:35 UTC on
   2026-12-29 after clearing an earlier concurrent-dbt retry; `dbt build --target
@@ -199,6 +202,131 @@ Verified results (2026-12-29):
   151-day timeline); React UI has Air/Flood toggle, risk-band markers/table,
   timeline chart and explicit non-official-warning disclaimer.
 - Full model details and limitations: `ml/README.md`, `serving/README.md`.
+
+## Phase 6 — Integration + serving proof (verified 2026-12-31)
+
+All Phase 6 features run locally in Docker for $0 against live Open-Meteo / OpenAQ
+APIs and the existing Postgres/Redis/MinIO services.
+
+### 1. Gated automated retraining + cache refresh in Airflow
+
+`nepal_hazard_daily` grew from 9 to **13 tasks**: the original 5 collectors →
+`dbt_build` → `load_quarantine` → `quality_gate` (41-check + 6-check monsoon
+probes) → **`freshness_check`** → **`train_pm25`** → **`train_flood`** →
+`grant_roles` → **`warm_cache`**, with `max_active_runs=1` and `retries=2`
+(`retry_delay=5m`).
+
+- **Poll-freshness gate (`data_quality/check_freshness.py`)**: gates on
+  `_polled_at[source]` in `data/state/watermarks.json` (stamped on every
+  successful poll, even when bronze dedupes an unchanged payload), not
+  `max(fetched_at)` which stalls on deduplicated batches. Default budget 6h;
+  4 Open-Meteo sources required, `openaq` optional (`SKIP`, never `FAIL`).
+  Watermark writes now use an inter-process lock file + unique temp file +
+  `os.replace` so parallel collectors cannot lose each other's keys.
+- **dbt serialization (two layers)**:
+  - Airflow 1-slot pool `warehouse_dbt` on `dbt_build` in both daily and backfill
+    DAGs, auto-provisioned by `infra/airflow/standalone-entrypoint.sh`.
+  - Postgres session-level advisory lock in `scripts/run_dbt.py`
+    (`hashtext('nepal_hazard_dbt_build')`, 600s default timeout, exit code `2`
+    on timeout, lock released in `finally`), which also covers host builds run
+    via `python scripts/run_dbt.py --target dev` and `airflow dags test`.
+- **Backfill DAG**: supports `nepal_monsoon` alongside `open_meteo_aq`,
+  `open_meteo_weather`, `openaq` (1–30 day cap), runs `run_dbt.py` under the
+  `warehouse_dbt` pool, and includes the monsoon probe when backfilling monsoon.
+
+### 2. Daily brief PDF (`GET /api/brief.pdf` + UI link)
+
+- NestJS generates an A4 multi-page PDF on demand with `pdfkit` (`serving/api/src/brief.ts`),
+  returned via `StreamableFile` (`application/pdf`, inline filename). The React
+  topbar has a **Daily brief PDF** link to `/api/brief.pdf` (served on `:5173`
+  through nginx and directly on `:3000`).
+- Contents are real and live: snapshot source badge (`REDIS` or `POSTGRES`
+  fallback) + generation timestamps, explicit scope/limitations box (not DFO
+  warnings, rainfall-trigger not observed landslides, gridded Open-Meteo AQ),
+  live Postgres warehouse/quarantine freshness table (queried as `hazard_app`),
+  PM2.5 nowcast + holdout metrics + top 5 SHAP features, and monsoon trigger
+  metrics + all 10 district probabilities with explicit risk-band cutoffs and
+  ERA5-Land archive-lag note.
+- **Cold-start Redis fix**: `NowcastService.ensureRedisConnected()` awaits the
+  `ioredis` handshake once (`lazyConnect: true` + `enableOfflineQueue: false`
+  previously rejected the very first command after container start, causing a
+  spurious Postgres fallback on request 1). Verified: first `/health` call after
+  fresh `api` container start returns `{"status":"ok","redis":true,"postgres":true}`.
+- **Reproducible API image**: `serving/api/Dockerfile` copies `package-lock.json`
+  and runs `npm ci`.
+
+### Verified end-to-end results (2026-12-31 UTC)
+
+- Custom Airflow image (`infra/airflow/Dockerfile`) builds cleanly: `libgomp1`
+  for LightGBM OpenMP, `dbt-core 1.12.8` / `dbt-postgres 1.11.0` matching host
+  `.venv`, `scikit-learn 1.7.2`, `lightgbm 4.7.0`, `shap 0.49.1`, `mlflow 2.22.5`.
+  `warehouse_dbt` pool present (`1` slot), `airflow dags list-import-errors` empty,
+  `/health` healthy.
+- **Advisory lock mutual exclusion verified**: holding
+  `pg_advisory_lock(hashtext('nepal_hazard_dbt_build'))` from a separate Postgres
+  session made `scripts/run_dbt.py --lock-timeout-seconds 3` wait and exit `2`
+  after **3.18s** without starting dbt; lock was immediately re-acquirable after
+  release.
+- **Freshness gate verified**: live run state → exit `0` (`5 PASS / 0 SKIP / 0 FAIL`);
+  synthetic 10h-old `_polled_at` temp file → exit `1` (`0 PASS / 1 SKIP / 4 FAIL`),
+  confirming `openaq` degrades to `SKIP` while the 4 required sources `FAIL`.
+- **Clean unassisted scheduler run (`LocalExecutor`, pools active)**:
+  `manual__2026-12-31T05:54:37+00:00` → **`success`** with **13/13 tasks `success`
+  on attempt 1** (log dirs contain only `attempt=1.log` for every task, 0 retries,
+  0 manual intervention). Wall clock `05:54:38.657` → `05:55:47.335` UTC =
+  **68.7s total**. Task durations: parallel collectors 1.9–5.6s → `dbt_build`
+  **11.8s** (`Done. PASS=60 WARN=0 ERROR=0 SKIP=0`, log lines `[dbt-guard] acquired
+  advisory lock 'nepal_hazard_dbt_build'` … `released advisory lock`) →
+  `load_quarantine` 4.1s → `quality_gate` 7.4s (`41 PASS / 0 SKIP / 0 FAIL` and
+  `6 PASS / 0 SKIP / 0 FAIL`) → `freshness_check` 0.43s (`5 PASS / 0 SKIP / 0 FAIL`,
+  poll ages 0.01h) → `train_pm25` 13.9s → `train_flood` 16.2s → `grant_roles` 0.2s
+  → `warm_cache` 1.2s.
+- **Cross-OS MLflow store issue found & fixed during first live run**: an earlier
+  run (`manual__2026-12-31T05:48:09+00:00`) had `train_pm25` attempt 1 pass data
+  gates and fit the model, then fail at `mlflow.log_artifact` with
+  `PermissionError: '/R:'` — experiments in `ml/mlruns` were created on Windows
+  (`artifact_location: file:///R:/...`). Fixed by pointing Airflow trainers at a
+  separate MLflow store on the same bind mount
+  (`MLFLOW_TRACKING_URI=file:///opt/airflow/ml/mlruns-airflow`, gitignored) while
+  keeping `ml/artifacts` and Postgres tables shared. That run also completed with
+  13/13 final `success` after clearing `train_pm25` (validating retry/clear
+  recovery), and then the clean 68.7s run above confirmed unassisted execution.
+- **New model outputs from the clean Airflow run** (measured in Postgres / host mounts):
+  - `ml.model_runs` run `161c85fab32c4cef85aeffbd13a7bfcb` at `2026-12-31 05:55:26 UTC`:
+    **1,849 train / 462 test rows** (up from 1,780/445 on Dec 27 after fresh
+    collection), PM2.5 holdout MAE **5.501** vs persistence **8.768** µg/m³
+    (RMSE 9.213, R² 0.911); US AQI also selected `lgbm` (MAE **0.360** vs persistence
+    **0.444**). Trainer upserted 168 scored hours; total `ml.fct_pm25_nowcast` stayed
+    **254** rows (idempotent `ON CONFLICT DO UPDATE`, no duplicate growth across
+    consecutive runs), max target hour `2026-12-31 08:00 UTC` (replacing Dec 27).
+  - `ml.flood_model_runs` run `2e09463e1653` (MLflow run `2206051b4bb745328a9f7810cf37d0b1`)
+    at `05:55:41 UTC`: `logreg` PR-AUC **0.408** vs prior **0.243**, `ridge` MAE
+    **10.064 mm** vs persistence **11.927 mm**; trainer upserted **5,640** site-day
+    rows into `ml.fct_flood_risk` (total stayed **5,640**, idempotent) with latest
+    `target_date` advanced `2026-12-28` → **`2026-12-30`**.
+  - Host bind mounts updated by Airflow: `ml/artifacts/metrics.json`,
+    `ml/artifacts/lgbm_*.joblib`, SHAP files, `ml/artifacts/flood/metrics.json`,
+    and complete MLflow run artifacts in `ml/mlruns-airflow` (`status: 3` FINISHED).
+  - Redis `hazard:nowcast:snapshot` rewritten by `warm_cache` (`ttl=3600s bytes=63397`
+    log line, `TTL` observed `3566s` on read, `generated_at` `2026-12-31T05:55:46Z`)
+    with `model.run_id = 161c85fab32c4cef85aeffbd13a7bfcb`; `/api/nowcast` served
+    the same run ID from Redis.
+- **PDF verified byte-level**: `GET http://localhost:3000/api/brief.pdf` and
+  `GET http://localhost:5173/api/brief.pdf` both return `200 application/pdf`
+  starting with `%PDF-1.3`, exactly **2 pages** (fixed pdfkit bottom-margin footer
+  spillover so footers render on the 2 content pages, no footer-only pages).
+  Decompressed FlateDecode streams confirm `Snapshot source: REDIS`, model run
+  `161c85fab32c4cef85aeffbd13a7bfcb`, holdout MAE `5.50 vs 8.77 ug/m3`, `25.0 mm`
+  threshold, `55` quarantine rows, and all 10 real monsoon districts in
+  probability-sorted order for `2026-12-30` (`Ilam, Lamjung, Sindhupalchok,
+  Taplejung, Kaski, Dolakha, Rasuwa, Gorkha, Sindhuli, Kathmandu`, probabilities
+  0.5%–0.2%), with zero broken/non-ASCII glyphs. Live nginx bundle on `:5173`
+  contains the `Daily brief PDF` link and `.brief-link` CSS.
+- `pytest -q` → **37 passed** (`tests/test_phase6.py` adds 13 tests: multi-process
+  watermark lock / no lost updates, `_polled_at` & monotonic freshness rules,
+  OpenAQ SKIP behavior, `run_dbt.py` lock acquire/release/timeout logic on fake
+  cursors, and DAG wiring checks). (`ml/README.md` / earlier phase sections cite
+  their original historical `16`/`24` test counts from when those phases landed.)
 
 ### Bronze storage: where the data actually lives (and how MinIO is used)
 
