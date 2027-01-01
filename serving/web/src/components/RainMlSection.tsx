@@ -42,65 +42,55 @@ export function RainMlSection({ flood }: { flood: FloodSection | null | undefine
   return (
     <>
       <div className="section-divider">
-        <h2>10 reference sites — ML heavy-rain trigger model</h2>
+        <p className="card-label">Separate product · 10 reference sites only</p>
+        <h2>ML heavy-rain trigger model</h2>
         <p className="muted">
-          Different method, different coverage: this trained ML model predicts <strong>P(next UTC-day rain ≥ {threshold} mm)</strong> from
-          ERA5-Land archive features for <strong>10 fixed reference sites</strong> (see README <code>MONSOON_SITES</code>). It does{' '}
-          <strong>not</strong> cover all 77 districts and does <strong>not</strong> predict landslides directly.
+          This model estimates <strong>P(next UTC-day rain ≥ {threshold} mm)</strong> for <strong>10 fixed reference sites</strong> using ERA5-Land archive features.
+          It does <strong>not</strong> cover all 77 districts and does <strong>not</strong> confirm landslides.
         </p>
       </div>
 
       <section className="hero-grid">
         <div className="card hero">
-          <p className="card-label">ML heavy-rain trigger model (10 reference sites, not 77)</p>
+          <p className="card-label">10-site ML model summary</p>
           <div className="hero-main">
             <div>
               <div className="big-number">{pct(rainMax)}<span className="unit">max chance</span></div>
-              <div className="muted">Highest probability of daily rain ≥ {threshold} mm on the next target date</div>
+              <div className="muted">Highest model chance of rain ≥ {threshold} mm on the next scored archive day.</div>
             </div>
-            <div
-              className="aqi-badge"
-              style={{
-                background: rainMax >= 0.5 ? '#ef4444' : rainMax >= 0.2 ? '#f59e0b' : '#22c55e',
-                color: rainMax >= 0.5 ? '#1a0505' : rainMax >= 0.2 ? '#451a03' : '#0f172a',
-              }}
-            >
+            <div className="aqi-badge" style={{ background: rainMax >= 0.5 ? '#ef4444' : rainMax >= 0.2 ? '#f59e0b' : '#22c55e', color: rainMax >= 0.5 ? '#1a0505' : rainMax >= 0.2 ? '#451a03' : '#0f172a' }}>
               <div className="aqi-score">{rainHigh}</div>
               <div className="aqi-label">sites</div>
-              <div className="aqi-cat">High / Very high band</div>
+              <div className="aqi-cat">High / Very high</div>
             </div>
           </div>
-          <p className="advice">
-            This is a <strong>rainfall-trigger probability</strong> from historical weather/soil patterns. It is{' '}
-            <strong>not</strong> an observed landslide, <strong>not</strong> a debris-flow forecast, and <strong>not</strong> an official warning from DHM or NDRRMA.
-          </p>
+          <p className="advice"><strong>Important:</strong> rainfall-trigger probability is not an observed landslide and not an official DHM/NDRRMA warning.</p>
           <div className="time-grid">
-            <div><span className="k">Target date (UTC day)</span><strong>{fmtDay(activeSite?.target_date)}</strong><small>Next day after archive day {fmtDay(activeSite?.observed_date)}</small></div>
-            <div><span className="k">Average chance (10 sites)</span><strong>{pct(rainAvg)}</strong><small>Across all 10 ML sites</small></div>
-            <div><span className="k">Test PR-AUC vs baseline</span><strong>{fmtNum(toNum(run.test_pr_auc), 3)} vs {fmtNum(toNum(run.baseline_pr_auc), 3)}</strong><small>Base rate {pct(run.test_base_rate)}</small></div>
+            <div><span className="k">Target date (UTC day)</span><strong>{fmtDay(activeSite?.target_date)}</strong><small>After archive day {fmtDay(activeSite?.observed_date)}</small></div>
+            <div><span className="k">Average chance (10 sites)</span><strong>{pct(rainAvg)}</strong><small>Across all ML sites</small></div>
+            <div><span className="k">PR-AUC vs base rate</span><strong>{fmtNum(toNum(run.test_pr_auc), 3)} / {fmtNum(toNum(run.baseline_pr_auc), 3)}</strong><small>Base rate {pct(run.test_base_rate)}</small></div>
           </div>
           <p className="muted small" style={{ marginTop: 10 }}>
-            <strong>Archive delay note:</strong> this model is scored from <strong>ERA5-Land archive</strong> days, which are published with a
-            multi-day delay. So “next day” here means the day after the latest archive day ({fmtDay(activeSite?.observed_date)} → {fmtDay(activeSite?.target_date)}) —
-            that target date can already be in the past relative to today. Check the date above; for live rain today/tomorrow use the 77-district table at the top of this tab.
+            <strong>Archive delay:</strong> ERA5-Land lags by several days, so the model target date can be behind today's real calendar. For live rain use the 77-district section above.
           </p>
         </div>
 
         <div className="card">
-          <p className="card-label">Honest model quality — read before trusting</p>
+          <p className="card-label">Read before trusting</p>
+          <h3>Model limits</h3>
           <ul className="plain-list">
-            <li><strong>Threshold is {threshold} mm/day</strong> (not 50 mm). Daily precipitation here comes from ERA5-Land archive/reanalysis, not rain gauges.</li>
-            <li><strong>Better than baseline on PR-AUC, but misses many heavy-rain days at the default 0.5 cutoff:</strong>{' '}
-              PR-AUC {fmtNum(toNum(run.test_pr_auc), 3)} vs base rate {pct(run.test_base_rate)}. At probability ≥ 0.5, {run.cls_model_name} has{' '}
-              precision <strong>{pct(clsMetrics?.precision_at_05)}</strong> and recall <strong>{pct(clsMetrics?.recall_at_05)}</strong> — meaning many
-              heavy-rain days get probabilities below 0.5 and fall into Low/Watch bands. Always check official DHM forecasts during monsoon.</li>
-            <li><strong>Rain amount regression ({run.reg_model_name}):</strong> MAE {fmtNum(toNum(run.test_rain_mae), 2)} mm vs persistence {fmtNum(toNum(run.baseline_rain_mae), 2)} mm.</li>
+            <li><strong>Threshold:</strong> {threshold} mm/day (ERA5-Land daily total, not a rain gauge).</li>
+            <li><strong>Useful signal, limited recall:</strong> PR-AUC {fmtNum(toNum(run.test_pr_auc), 3)} vs base rate {pct(run.test_base_rate)}. At 0.5 cutoff: precision {pct(clsMetrics?.precision_at_05)}, recall {pct(clsMetrics?.recall_at_05)}.</li>
+            <li><strong>Rain amount model:</strong> MAE {fmtNum(toNum(run.test_rain_mae), 2)} mm vs persistence {fmtNum(toNum(run.baseline_rain_mae), 2)} mm ({run.reg_model_name}).</li>
           </ul>
-          <div className="meta-box">
-            <div><span>Classifier (selection: max PR-AUC)</span><strong>{run.cls_model_name}</strong></div>
-            <div><span>ROC-AUC / Brier score</span><strong>{fmtNum(toNum(run.test_roc_auc), 3)} / {fmtNum(toNum(run.test_brier), 3)}</strong></div>
-            <div><span>Test window / rows</span><strong>{fmtDay(run.test_start)} → {fmtDay(run.test_end)} ({run.test_rows})</strong></div>
-          </div>
+          <details className="detail-block">
+            <summary>Technical model details</summary>
+            <div className="meta-box">
+              <div><span>Classifier</span><strong>{run.cls_model_name}</strong></div>
+              <div><span>ROC-AUC / Brier</span><strong>{fmtNum(toNum(run.test_roc_auc), 3)} / {fmtNum(toNum(run.test_brier), 3)}</strong></div>
+              <div><span>Test window / rows</span><strong>{fmtDay(run.test_start)} → {fmtDay(run.test_end)} ({run.test_rows})</strong></div>
+            </div>
+          </details>
         </div>
       </section>
 
@@ -201,55 +191,60 @@ export function RainMlSection({ flood }: { flood: FloodSection | null | undefine
         </div>
       </section>
 
-      <section className="card">
-        <div className="section-head">
-          <div>
-            <p className="card-label">Trend across the 10 ML sites</p>
-            <h2>Recent model probability trend</h2>
-            <p className="muted">Blue = mean probability across the 10 sites. Red dashed = highest site probability for that target date (last 30 scored dates).</p>
-          </div>
-        </div>
-        <FloodTimelineChart points={flood.timeline ?? []} />
-      </section>
+      <details className="table-details">
+        <summary>Show ML trend and 10-site table</summary>
+        <span className="muted-hint">Extra detail for the 10 reference sites.</span>
+        <div className="stack" style={{ marginTop: 14 }}>
+          <section className="card" style={{ boxShadow: 'none' }}>
+            <div className="section-head">
+              <div>
+                <p className="card-label">Trend (last scored dates)</p>
+                <h3>Probability trend</h3>
+                <p className="muted small">Blue = mean across 10 sites. Red dashed = highest site probability.</p>
+              </div>
+            </div>
+            <FloodTimelineChart points={flood.timeline ?? []} />
+          </section>
 
-      <section className="card">
-        <div className="section-head">
-          <div>
-            <p className="card-label">All 10 ML sites</p>
-            <h2>Model output table</h2>
-            <p className="muted">Sorted by highest heavy-rain probability first. Click a row to focus the map.</p>
-          </div>
+          <section className="card" style={{ boxShadow: 'none' }}>
+            <div className="section-head">
+              <div>
+                <p className="card-label">All 10 ML sites</p>
+                <h3>Model output table</h3>
+                <p className="muted small">Click a row to focus the map.</p>
+              </div>
+            </div>
+            <div className="table-wrap">
+              <table className="data-table">
+                <thead>
+                  <tr><th>Site</th><th>Band</th><th>Chance ≥ {threshold} mm</th><th>Expected rain</th><th>7d rain</th><th>Target (UTC)</th></tr>
+                </thead>
+                <tbody>
+                  {[...sites].sort((a, b) => (toNum(b.prob_heavy_rain) ?? 0) - (toNum(a.prob_heavy_rain) ?? 0)).map((s) => {
+                    const meta = bandMeta(s.risk_band);
+                    return (
+                      <tr
+                        key={s.site_key}
+                        className={activeSite?.site_key === s.site_key ? 'row-active clickable' : 'clickable'}
+                        tabIndex={0}
+                        onClick={() => setSelectedSite(s.site_key)}
+                        onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setSelectedSite(s.site_key); } }}
+                      >
+                        <td><strong>{s.district}</strong></td>
+                        <td><span className="band-pill" style={{ background: meta.color, color: meta.text }}>{meta.label}</span></td>
+                        <td>{pct(s.prob_heavy_rain)}</td>
+                        <td>{fmtNum(toNum(s.expected_rain_mm))} mm</td>
+                        <td>{fmtNum(toNum(s.rain_sum_7d_mm))} mm</td>
+                        <td>{fmtDay(s.target_date)}</td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </section>
         </div>
-        <div className="table-wrap">
-          <table className="data-table">
-            <thead>
-              <tr><th>Reference site (district label)</th><th>Band</th><th>Chance of ≥ {threshold} mm</th><th>Expected rain</th><th>Feature-day rain</th><th>Prior 7d rain</th><th>Target date (UTC)</th></tr>
-            </thead>
-            <tbody>
-              {[...sites].sort((a, b) => (toNum(b.prob_heavy_rain) ?? 0) - (toNum(a.prob_heavy_rain) ?? 0)).map((s) => {
-                const meta = bandMeta(s.risk_band);
-                return (
-                  <tr
-                    key={s.site_key}
-                    className={activeSite?.site_key === s.site_key ? 'row-active clickable' : 'clickable'}
-                    tabIndex={0}
-                    onClick={() => setSelectedSite(s.site_key)}
-                    onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setSelectedSite(s.site_key); } }}
-                  >
-                    <td><strong>{s.district}</strong></td>
-                    <td><span className="band-pill" style={{ background: meta.color, color: meta.text }}>{meta.label}</span></td>
-                    <td>{pct(s.prob_heavy_rain)}</td>
-                    <td>{fmtNum(toNum(s.expected_rain_mm))} mm</td>
-                    <td>{fmtNum(toNum(s.rain_today_mm))} mm</td>
-                    <td>{fmtNum(toNum(s.rain_sum_7d_mm))} mm</td>
-                    <td>{fmtDay(s.target_date)}</td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
-      </section>
+      </details>
     </>
   );
 }

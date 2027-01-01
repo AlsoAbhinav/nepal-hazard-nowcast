@@ -15,7 +15,7 @@ export function AboutSection({
   const cov = (snapshot?.coverage ?? {}) as Record<string, number | string | undefined>;
 
   return (
-    <main className="stack">
+    <div className="stack">
       <section className="card">
         <p className="card-label">How to read Nepal Safety Watch</p>
         <h2>Three different products, three different scopes — never mixed</h2>
@@ -61,13 +61,13 @@ export function AboutSection({
             </tbody>
           </table>
         </div>
-        <div className="chips">
-          <span className="chip">77 HQ air points: Open-Meteo grid</span>
-          <span className="chip">77 HQ rain points: Open-Meteo grid</span>
-          <span className="chip">1 Kathmandu ML PM2.5 point</span>
-          <span className="chip">10 ML heavy-rain sites (25 mm/day)</span>
-          <span className="chip">OpenAQ context locations in warehouse: {cov.openaq_locations ?? 'see DB'}</span>
-        </div>
+        <ul className="plain-list">
+          <li><strong>77 HQ air points:</strong> Open-Meteo grid</li>
+          <li><strong>77 HQ rain points:</strong> Open-Meteo grid</li>
+          <li><strong>1 Kathmandu ML PM2.5 point:</strong> next-hour forecast</li>
+          <li><strong>10 ML heavy-rain sites:</strong> 25 mm/day trigger model</li>
+          <li><strong>OpenAQ context locations in warehouse:</strong> {cov.openaq_locations ?? 'see DB'}</li>
+        </ul>
       </section>
 
       <section className="grid-2">
@@ -118,6 +118,6 @@ export function AboutSection({
           <li><strong>Live vs Saved demo:</strong> when the API is reachable, badges say <em>Live API</em> and Redis caches responses for 10 minutes (single-flight requests, 12s upstream timeout). When this site is hosted statically with no backend (for example GitHub Pages), it automatically loads bundled <code>demo-*.json</code> files saved from real API responses and labels them <em>Saved demo snapshot</em> with their original timestamps.</li>
         </ul>
       </section>
-    </main>
+    </div>
   );
 }

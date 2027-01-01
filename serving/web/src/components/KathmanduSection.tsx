@@ -154,128 +154,91 @@ export function KathmanduSection({
       <section className="card">
         <div className="section-head">
           <div>
-            <p className="card-label">Kathmandu point · Up to 7 days (168 hours)</p>
-            <h2>Measured vs ML forecast (apples-to-apples)</h2>
-            <p className="muted">
-              Green line = measured values. Orange dashed = ML one-hour-ahead scores for those same hours.
-              Y-axis unit: {metric === 'pm25' ? 'PM2.5 in µg/m³' : 'US AQI (2024 EPA formula applied to PM2.5)'}. Timestamps on axis are NPT.
-            </p>
+            <p className="card-label">Kathmandu point · up to 7 days</p>
+            <h2>Measured vs forecast chart</h2>
+            <p className="muted">Green = measured. Orange dashed = ML forecast for the same hour. Hover points for values.</p>
           </div>
           <div className="controls">
             <div className="segmented" role="group" aria-label="Chart time range">
               {(['24h', '48h', '7d'] as RangeKey[]).map((r) => (
-                <button key={r} type="button" className={range === r ? 'seg active' : 'seg'} onClick={() => setRange(r)}>
+                <button key={r} type="button" className={range === r ? 'seg active' : 'seg'} aria-pressed={range === r} onClick={() => setRange(r)}>
                   {r === '7d' ? '7 days' : r}
                 </button>
               ))}
             </div>
             <div className="segmented" role="group" aria-label="Chart metric">
-              <button type="button" className={metric === 'pm25' ? 'seg active' : 'seg'} onClick={() => setMetric('pm25')}>PM2.5 (µg/m³)</button>
-              <button type="button" className={metric === 'aqi' ? 'seg active' : 'seg'} onClick={() => setMetric('aqi')}>US AQI (from PM2.5)</button>
+              <button type="button" className={metric === 'pm25' ? 'seg active' : 'seg'} aria-pressed={metric === 'pm25'} onClick={() => setMetric('pm25')}>PM2.5</button>
+              <button type="button" className={metric === 'aqi' ? 'seg active' : 'seg'} aria-pressed={metric === 'aqi'} onClick={() => setMetric('aqi')}>AQI (from PM2.5)</button>
             </div>
           </div>
         </div>
 
         <AirChart rows={history} metric={metric} />
         <div className="legend">
-          <span><i style={{ background: '#0f766e' }} />{metric === 'pm25' ? 'Measured PM2.5' : 'EPA AQI from measured PM2.5'}</span>
-          <span><i style={{ background: '#ea580c' }} />{metric === 'pm25' ? 'ML forecast PM2.5' : 'EPA AQI from ML forecast PM2.5'}</span>
+          <span><i style={{ background: '#0f766e' }} aria-hidden="true" />{metric === 'pm25' ? 'Measured PM2.5' : 'AQI from measured PM2.5'}</span>
+          <span><i style={{ background: '#ea580c' }} aria-hidden="true" />{metric === 'pm25' ? 'ML forecast PM2.5' : 'AQI from ML forecast PM2.5'}</span>
         </div>
 
-        <div className="stats-row">
-          <div className="stat"><span>Hours shown</span><strong>{history.length}</strong></div>
-          <div className="stat"><span>Latest measured PM2.5</span><strong>{fmtNum(obsPm)} µg/m³</strong></div>
-          <div className="stat"><span>Next-hour forecast PM2.5</span><strong>{fmtNum(predPm)} µg/m³</strong></div>
-          <div className="stat"><span>Forecast target (NPT)</span><strong>{fmtNpt(latest.target_at_utc)}</strong></div>
-        </div>
-
-        <div className="notice">
-          <strong>Why did the old “US AQI” chart look like an almost straight line while PM2.5 changed?</strong>
-          <p style={{ margin: '6px 0 0' }}>
-            The old chart plotted <code>predicted_us_aqi</code> (and/or raw <code>us_aqi</code>). Open-Meteo’s <code>us_aqi</code> behaves like a
-            ~24-hour rolling mean of PM2.5 mapped to AQI, so hourly <code>us_aqi</code> barely moves even when hourly PM2.5 halves.
-            Our <code>us_aqi_next</code> ML target is <code>us_aqi.shift(-1)</code> — that same smoothed series — so any model trained on it
-            (whether LightGBM in run <code>a181a2df…</code> with MAE 0.360, or persistence in Dec 27 run <code>de40d889…</code> with MAE 0.438)
-            predicts a nearly flat number. This chart now converts <strong>PM2.5</strong> to AQI with the same 2024 EPA formula on both
-            sides, so you can compare apples to apples, while raw values remain visible in the box above and in the API/PDF.
+        <details className="detail-block">
+          <summary>Chart details</summary>
+          <div className="stats-row">
+            <div className="stat"><span>Hours shown</span><strong>{history.length}</strong></div>
+            <div className="stat"><span>Latest measured PM2.5</span><strong>{fmtNum(obsPm)} µg/m³</strong></div>
+            <div className="stat"><span>Next-hour forecast</span><strong>{fmtNum(predPm)} µg/m³</strong></div>
+            <div className="stat"><span>Forecast target (NPT)</span><strong>{fmtNpt(latest.target_at_utc)}</strong></div>
+          </div>
+          <p className="muted small" style={{ marginTop: 10 }}>
+            The AQI view is calculated from PM2.5 using 2024 EPA breakpoints on both lines so measured vs forecast are comparable. The raw smoothed Open-Meteo AQI target is still shown in “More details” above.
           </p>
-        </div>
+        </details>
       </section>
 
-      <section className="grid-2">
-        <div className="card">
-          <div className="section-head">
-            <div>
-              <p className="card-label">Warehouse context points</p>
-              <h2>Monitoring &amp; model locations</h2>
-              <p className="muted">
-                Grey dots are context locations stored in <code>gold.dim_location</code> (from Open-Meteo / OpenAQ metadata — the forecast
-                model is <strong>not</strong> trained or scored for them). Highlighted dot is the 1 Kathmandu ML grid point.
-              </p>
+      <details className="table-details">
+        <summary>More model details (locations, timestamps, inputs)</summary>
+        <div className="grid-2" style={{ marginTop: 14 }}>
+          <div className="card" style={{ boxShadow: 'none' }}>
+            <p className="card-label">Model context map</p>
+            <h3>Kathmandu point &amp; context locations</h3>
+            <p className="muted small">Grey dots are warehouse context locations only. The ML forecast is produced for the highlighted Kathmandu point.</p>
+            <div className="map-wrap" style={{ marginTop: 10 }}>
+              <MapContainer center={[27.7172, 85.324]} zoom={8} scrollWheelZoom={false} className="map">
+                <TileLayer attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>' url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png" />
+                {snapshot.locations.map((loc) => {
+                  const isModel = loc.location_key === latest.location_key;
+                  const value = isModel ? predPm : null;
+                  return (
+                    <CircleMarker
+                      key={loc.location_key}
+                      center={[loc.latitude, loc.longitude]}
+                      radius={isModel ? 11 : 6}
+                      pathOptions={{ color: isModel ? '#0f172a' : '#64748b', weight: isModel ? 2 : 1, fillColor: value !== null ? pm25Color(value) : '#94a3b8', fillOpacity: 0.85 }}
+                    >
+                      <Popup>
+                        <strong>{loc.location_source === 'open_meteo' ? 'Kathmandu ML point' : 'Context location'}</strong><br />
+                        {isModel && value !== null ? `Forecast PM2.5: ${fmtNum(value)} µg/m³` : 'Context metadata only (no ML forecast).'}
+                      </Popup>
+                    </CircleMarker>
+                  );
+                })}
+              </MapContainer>
             </div>
           </div>
-          <div className="map-wrap">
-            <MapContainer center={[27.7172, 85.324]} zoom={8} scrollWheelZoom={false} className="map">
-              <TileLayer attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>' url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png" />
-              {snapshot.locations.map((loc) => {
-                const isModel = loc.location_key === latest.location_key;
-                const value = isModel ? predPm : null;
-                const valueMeta = value !== null ? aqiMeta(usAqiFromPm25(value)?.category) : null;
-                return (
-                  <CircleMarker
-                    key={loc.location_key}
-                    center={[loc.latitude, loc.longitude]}
-                    radius={isModel ? 11 : 6}
-                    pathOptions={{
-                      color: isModel ? '#0f172a' : '#64748b', weight: isModel ? 2 : 1,
-                      fillColor: value !== null ? pm25Color(value) : '#94a3b8', fillOpacity: 0.85,
-                    }}
-                  >
-                    <Tooltip direction="top" offset={[0, -4]} opacity={1}>
-                      <span>{loc.location_source === 'open_meteo' ? 'Kathmandu ML point' : 'Context location'}{value !== null ? ' · PM2.5 ' + fmtNum(value) : ''}</span>
-                    </Tooltip>
-                    <Popup>
-                      <strong>{loc.location_source === 'open_meteo' ? 'Kathmandu ML point' : 'Context location (OpenAQ / source metadata)'}</strong><br />
-                      Source: {loc.location_source}<br />
-                      Lat/Lon: {loc.latitude.toFixed(4)}, {loc.longitude.toFixed(4)}<br />
-                      {loc.elevation_m != null ? <>Elevation: {Number(loc.elevation_m).toFixed(0)} m<br /></> : null}
-                      {isModel && value !== null
-                        ? `Forecast PM2.5: ${fmtNum(value)} µg/m³ → EPA AQI ${usAqiFromPm25(value)?.aqi} (${valueMeta?.label ?? ''})`
-                        : 'Context metadata only. The ML PM2.5 forecast is only produced for the Kathmandu model point.'}
-                    </Popup>
-                  </CircleMarker>
-                );
-              })}
-            </MapContainer>
-          </div>
-        </div>
 
-        <div className="card">
-          <div className="section-head">
-            <div>
-              <p className="card-label">Trust &amp; freshness</p>
-              <h2>Timestamps and model quality</h2>
-              <p className="muted">Every time is shown in both Nepal time (NPT, UTC+05:45) and UTC so delays are never hidden.</p>
+          <div className="card" style={{ boxShadow: 'none' }}>
+            <p className="card-label">Timestamps &amp; quality</p>
+            <h3>Freshness and model metrics</h3>
+            <div className="status-list">
+              <div className="status-row"><span>Latest PM2.5 estimate (NPT)</span><strong>{fmtNpt(obsTime)}</strong></div>
+              <div className="status-row"><span>Snapshot generated (NPT)</span><strong>{fmtNpt(snapshot.generated_at_utc)}</strong></div>
+              <div className="status-row"><span>Model trained (UTC)</span><strong>{fmtUtc(model.trained_at_utc)}</strong></div>
+              <div className="status-row"><span>Test R²</span><strong>{fmtNum(toNum(model.test_r2_pm25), 3)}</strong></div>
+              <div className="status-row"><span>Train / test rows</span><strong>{model.train_rows} / {model.test_rows}</strong></div>
             </div>
-          </div>
-          <div className="status-list">
-            <div className="status-row"><span>Latest PM2.5 estimate (NPT)</span><strong>{fmtNpt(obsTime)}</strong></div>
-            <div className="status-row"><span>Latest PM2.5 estimate (UTC)</span><strong>{fmtUtc(obsTime)}</strong></div>
-            <div className="status-row"><span>Snapshot generated (NPT)</span><strong>{fmtNpt(snapshot.generated_at_utc)}</strong></div>
-            <div className="status-row"><span>Snapshot generated (UTC)</span><strong>{fmtUtc(snapshot.generated_at_utc)}</strong></div>
-            <div className="status-row"><span>Model trained at (UTC)</span><strong>{fmtUtc(model.trained_at_utc)}</strong></div>
-            <div className="status-row"><span>Holdout RMSE / R²</span><strong>{fmtNum(toNum(model.test_rmse_pm25), 2)} µg/m³ / {fmtNum(toNum(model.test_r2_pm25), 3)}</strong></div>
-            <div className="status-row"><span>Train / test rows</span><strong>{model.train_rows} / {model.test_rows}</strong></div>
-          </div>
-          {error ? <div className="notice">{error}</div> : null}
-          <div className="notice soft">
-            <strong>Top model inputs (SHAP):</strong>
-            <div className="chips">
-              {(model.top_features ?? []).slice(0, 8).map((f) => <span key={f} className="chip">{niceFeature(f)}</span>)}
-            </div>
+            {error ? <div className="notice">{error}</div> : null}
+            <p className="muted small" style={{ marginTop: 10 }}><strong>Top model inputs:</strong> {(model.top_features ?? []).slice(0, 8).map((f) => niceFeature(f)).join(', ') || 'N/A'}.</p>
           </div>
         </div>
-      </section>
+      </details>
     </>
   );
 }

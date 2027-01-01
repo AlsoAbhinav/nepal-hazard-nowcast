@@ -51,7 +51,7 @@ export function LearnSection({ initialPm25 = 35 }: { initialPm25?: number }) {
   const [cigPm, setCigPm] = useState<number>(Math.round(initialPm25));
 
   return (
-    <main className="stack">
+    <div className="stack">
       <section className="card">
         <p className="card-label">Plain-language guide</p>
         <h2>Pollutants, particle sizes, AQI, and health — without the jargon</h2>
@@ -267,6 +267,6 @@ export function LearnSection({ initialPm25 = 35 }: { initialPm25?: number }) {
           <li><a href="https://commons.wikimedia.org/wiki/File:PM2.5_size.jpg" target="_blank" rel="noreferrer">Wikimedia Commons — File:PM2.5 size.jpg</a> — public-domain US EPA size graphic mirrored locally at <code>public/pm25-size.jpg</code>.</li>
         </ul>
       </section>
-    </main>
+    </div>
   );
 }

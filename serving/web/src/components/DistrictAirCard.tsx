@@ -29,7 +29,7 @@ export function DistrictAirCard({
   const [query, setQuery] = useState('');
   const [province, setProvince] = useState<string>('All');
   const [selectedId, setSelectedId] = useState('kathmandu');
-  const mapWrapRef = useRef<HTMLDivElement | null>(null);
+  const detailRef = useRef<HTMLDivElement | null>(null);
 
   const allPoints = payload?.points ?? [];
   const filtered = useMemo(() => {
@@ -39,34 +39,33 @@ export function DistrictAirCard({
   }, [allPoints, province, query]);
 
   // Selection changes ONLY on explicit user click (map marker, chip, or table row).
-  // Typing in search or changing province filters never silently changes selection
-  // or moves the map.
   const selected: NepalAirPoint | null =
     allPoints.find((p) => p.id === selectedId) ?? allPoints[0] ?? null;
 
   const unitFor = (key: string) => payload?.units?.[key] ?? 'µg/m³';
+  const selectPoint = (id: string, scrollToDetail = false) => {
+    setSelectedId(id);
+    if (scrollToDetail) requestAnimationFrame(() => detailRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' }));
+  };
 
   return (
     <section className="card" aria-labelledby="nationwide-air-heading">
       <div className="section-head">
         <div>
           <p className="card-label">Nationwide · All 77 districts</p>
-          <h2 id="nationwide-air-heading">Current air quality at district headquarters</h2>
+          <h2 id="nationwide-air-heading">Current air quality by district</h2>
           <p className="muted">
-            Search any district name, headquarters town, alias, or province. Every value below is an{' '}
-            <strong>Open-Meteo gridded air-quality estimate</strong> at the district HQ reference coordinate —
-            not a physical sensor in every town, and separate from the 1-point Kathmandu ML forecast.
+            Pick a district on the map, in the quick list, or from the full table. Values are{' '}
+            <strong>Open-Meteo gridded estimates</strong> at each district HQ reference point (not a physical sensor in every town).
           </p>
         </div>
-        <div className="status-list" style={{ minWidth: 220 }}>
-          <span className={`badge ${source === 'live' ? 'badge-live' : 'badge-demo'}`}>
-            {source === 'live' ? 'Live API' : source === 'demo' ? 'Saved demo snapshot' : loading ? 'Loading…' : 'Unavailable'}
-          </span>
-        </div>
+        <span className={`badge ${source === 'live' ? 'badge-live' : 'badge-demo'}`}>
+          {source === 'live' ? 'Live API' : source === 'demo' ? 'Saved demo snapshot' : loading ? 'Loading…' : 'Unavailable'}
+        </span>
       </div>
 
-      {loading && !payload && <div className="empty-chart">Loading 77-district air-quality grid…</div>}
-      {error && <div className="banner warn">{error} <button type="button" className="btn small-btn secondary" onClick={onRetry}>Retry live</button></div>}
+      {loading && !payload && <div className="empty-chart">Loading 77-district air-quality data…</div>}
+      {error && <div className="banner warn" role="status">{error} <button type="button" className="btn small-btn secondary" onClick={onRetry}>Retry live</button></div>}
 
       {payload && (
         <>
@@ -82,27 +81,30 @@ export function DistrictAirCard({
               type="search"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="Search district or HQ town (e.g. Dhulikhel, Kavre, Sunsari, Pokhara)…"
+              placeholder="Search district or HQ town (e.g. Dhulikhel, Pokhara, Sunsari)…"
             />
-            <span className="muted small">Showing <strong>{filtered.length}</strong> of {allPoints.length} districts</span>
+            <span className="muted small">Showing <strong>{filtered.length}</strong> of {allPoints.length}</span>
           </div>
 
           <div className="chip-row" role="group" aria-label="Filter by province">
-            {['All', ...PROVINCES].map((prov) => (
-              <button
-                key={prov}
-                type="button"
-                className={province === prov ? 'chip-btn active' : 'chip-btn'}
-                aria-pressed={province === prov}
-                onClick={() => setProvince(prov)}
-              >
-                {prov}
-              </button>
-            ))}
+            {['All', ...PROVINCES].map((prov) => {
+              const count = prov === 'All' ? allPoints.length : allPoints.filter((p) => p.province === prov).length;
+              return (
+                <button
+                  key={prov}
+                  type="button"
+                  className={province === prov ? 'chip-btn active' : 'chip-btn'}
+                  aria-pressed={province === prov}
+                  onClick={() => setProvince(prov)}
+                >
+                  {prov} <span className="muted small">({count})</span>
+                </button>
+              );
+            })}
           </div>
 
           {filtered.length > 0 && (
-            <div className="chip-row" aria-label="Matching districts (top 14)">
+            <div className="chip-row" aria-label="Quick district selection">
               {filtered.slice(0, 14).map((p) => {
                 const m = aqiMeta(p.aqi_category);
                 const active = selected?.id === p.id;
@@ -111,22 +113,24 @@ export function DistrictAirCard({
                     key={p.id}
                     type="button"
                     className={active ? 'chip-btn active' : 'chip-btn'}
-                    onClick={() => setSelectedId(p.id)}
+                    aria-pressed={active}
+                    onClick={() => selectPoint(p.id)}
+                    title={`Select ${p.label}`}
                   >
-                    <span>{p.label}</span>
+                    <span>{p.name}</span>
                     <span className="band-pill" style={{ background: m.color, color: m.text }}>
                       {p.us_aqi_pm25 ?? 'N/A'}
                     </span>
                   </button>
                 );
               })}
-              {filtered.length > 14 && <span className="muted small">+{filtered.length - 14} more in table below</span>}
+              {filtered.length > 14 && <span className="muted small" style={{ alignSelf: 'center' }}>+{filtered.length - 14} more in the full table below</span>}
             </div>
           )}
 
           <div className="map-layout">
             <div>
-              <div className="map-box" ref={mapWrapRef}>
+              <div className="map-box">
                 <MapContainer center={[28.3, 84.1]} zoom={7} style={{ height: '100%', width: '100%' }} scrollWheelZoom>
                   <TileLayer
                     attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
@@ -172,21 +176,24 @@ export function DistrictAirCard({
               </div>
             </div>
 
-            <div className="place-detail" aria-live="polite">
+            <div className="place-detail" aria-live="polite" ref={detailRef}>
               {selected ? (
                 <>
                   <div className="place-title">
-                    <h3>{selected.label}</h3>
+                    <div>
+                      <p className="card-label" style={{ marginBottom: 4 }}>Selected district</p>
+                      <h3>{selected.label}</h3>
+                      <p className="muted small" style={{ marginTop: 4 }}>
+                        {selected.province} Province · HQ: {selected.hq} · {selected.lat.toFixed(4)}, {selected.lon.toFixed(4)}
+                      </p>
+                    </div>
                     <span className="badge" style={{ background: aqiMeta(selected.aqi_category).color, color: aqiMeta(selected.aqi_category).text }}>
                       {aqiMeta(selected.aqi_category).label}
                     </span>
                   </div>
-                  <p className="muted small">
-                    District: <strong>{selected.name}</strong> · HQ town: <strong>{selected.hq}</strong> · Province: {selected.province}<br />
-                    Reference coordinates: {selected.lat.toFixed(4)}, {selected.lon.toFixed(4)}
-                  </p>
+
                   {!filtered.some((p) => p.id === selected.id) && (
-                    <p className="muted small">Note: this selected district is hidden by your current search/province filter. Clear the filter to see it in the table.</p>
+                    <p className="notice" style={{ marginTop: 10 }}>This district is hidden by your current filter. Clear the filter to see it in the table.</p>
                   )}
 
                   <div className={`aqi-anim ${aqiBandClass(selected.aqi_category)}`}>
@@ -197,45 +204,48 @@ export function DistrictAirCard({
                     </div>
                   </div>
                   <p className="muted small" style={{ textAlign: 'center', marginTop: 0 }}>
-                    US AQI from current-hour PM2.5 (2024 EPA breakpoints)
+                    Calculated from current PM2.5 (2024 EPA breakpoints)
                   </p>
 
                   <div className="place-grid">
                     <div className="metric"><span>PM2.5</span><strong>{fmtNum(selected.pm2_5)}</strong><small>{unitFor('pm2_5')}</small></div>
                     <div className="metric"><span>PM10</span><strong>{fmtNum(selected.pm10)}</strong><small>{unitFor('pm10')}</small></div>
                     <div className="metric"><span>Ozone (O₃)</span><strong>{fmtNum(selected.ozone)}</strong><small>{unitFor('ozone')}</small></div>
-                    <div className="metric"><span>Nitrogen dioxide</span><strong>{fmtNum(selected.nitrogen_dioxide)}</strong><small>{unitFor('nitrogen_dioxide')}</small></div>
-                    <div className="metric"><span>Sulphur dioxide</span><strong>{fmtNum(selected.sulphur_dioxide)}</strong><small>{unitFor('sulphur_dioxide')}</small></div>
-                    <div className="metric"><span>Carbon monoxide</span><strong>{fmtNum(selected.carbon_monoxide, 0)}</strong><small>{unitFor('carbon_monoxide')}</small></div>
-                  </div>
-
-                  <div className="notice soft small">
-                    <strong>Also reported raw by Open-Meteo:</strong> source US AQI = <strong>{selected.us_aqi ?? 'N/A'}</strong>{' '}
-                    (labeled “24h-smoothed” because Open-Meteo’s <code>us_aqi</code> behaves like a ~24-hour rolling PM2.5 mean
-                    mapped to AQI, so it changes slowly and can differ sharply from the current hour). We show it transparently
-                    above and use current-hour PM2.5 with 2024 EPA breakpoints for the color badge.
+                    <div className="metric"><span>NO₂</span><strong>{fmtNum(selected.nitrogen_dioxide)}</strong><small>{unitFor('nitrogen_dioxide')}</small></div>
+                    <div className="metric"><span>SO₂</span><strong>{fmtNum(selected.sulphur_dioxide)}</strong><small>{unitFor('sulphur_dioxide')}</small></div>
+                    <div className="metric"><span>CO</span><strong>{fmtNum(selected.carbon_monoxide, 0)}</strong><small>{unitFor('carbon_monoxide')}</small></div>
                   </div>
 
                   <p className="advice">{aqiMeta(selected.aqi_category).advice}</p>
-                  <p className="muted small">
-                    Value hour: <strong>{fmtNpt(selected.observed_at_utc)}</strong> ({fmtUtc(selected.observed_at_utc)})<br />
-                    Fetched: {fmtNpt(payload.generated_at_utc)} ({fmtUtc(payload.generated_at_utc)}) · Source: Open-Meteo air-quality API
-                  </p>
+
+                  <details className="detail-block">
+                    <summary>More details (raw source value &amp; timestamps)</summary>
+                    <div className="status-list" style={{ marginTop: 8 }}>
+                      <div className="status-row"><span>Open-Meteo source US AQI (24h-smoothed)</span><strong>{selected.us_aqi ?? 'N/A'}</strong></div>
+                      <div className="status-row"><span>Observed hour (NPT)</span><strong>{fmtNpt(selected.observed_at_utc)}</strong></div>
+                      <div className="status-row"><span>Observed hour (UTC)</span><strong>{fmtUtc(selected.observed_at_utc)}</strong></div>
+                      <div className="status-row"><span>Snapshot fetched (NPT)</span><strong>{fmtNpt(payload.generated_at_utc)}</strong></div>
+                    </div>
+                    <p className="muted small" style={{ marginTop: 8 }}>
+                      The source <code>us_aqi</code> value is kept visible for transparency. We use the 2024 EPA PM2.5 breakpoints for the main AQI badge because the raw source value can lag hour-to-hour PM2.5 changes.
+                    </p>
+                  </details>
                 </>
               ) : (
-                <p className="muted">No districts match your search. Clear the search box or choose “All” provinces.</p>
+                <p className="muted">No districts match your search. Clear the search or choose “All”.</p>
               )}
             </div>
           </div>
 
-          <details className="table-details" open>
-            <summary><strong>All matching districts ({filtered.length}) — click a row to focus on the map</strong></summary>
+          <details className="table-details">
+            <summary>Show full district table ({filtered.length})</summary>
+            <span className="muted-hint">Click a row to select that district on the map.</span>
             <div className="table-wrap">
               <table className="data-table">
                 <thead>
                   <tr>
                     <th>District</th><th>HQ town</th><th>Province</th><th>PM2.5 (µg/m³)</th>
-                    <th>US AQI (PM2.5, 2024 EPA)</th><th>Category</th><th>Source US AQI (24h-smoothed)</th><th>Observed (NPT)</th>
+                    <th>US AQI (PM2.5)</th><th>Category</th><th>Observed (NPT)</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -246,8 +256,8 @@ export function DistrictAirCard({
                         key={p.id}
                         className={selected?.id === p.id ? 'row-active clickable' : 'clickable'}
                         tabIndex={0}
-                        onClick={() => setSelectedId(p.id)}
-                        onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setSelectedId(p.id); } }}
+                        onClick={() => selectPoint(p.id, true)}
+                        onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); selectPoint(p.id, true); } }}
                       >
                         <td><strong>{p.name}</strong></td>
                         <td>{p.hq}</td>
@@ -255,22 +265,17 @@ export function DistrictAirCard({
                         <td>{fmtNum(p.pm2_5)}</td>
                         <td><span className="band-pill" style={{ background: m.color, color: m.text }}>{p.us_aqi_pm25 ?? 'N/A'}</span></td>
                         <td>{m.label}</td>
-                        <td>{p.us_aqi ?? 'N/A'}</td>
                         <td>{fmtNpt(p.observed_at_utc)}</td>
                       </tr>
                     );
                   })}
                   {filtered.length === 0 && (
-                    <tr><td colSpan={8}>No districts matched “{query}”{province !== 'All' ? ` in ${province}` : ''}.</td></tr>
+                    <tr><td colSpan={7}>No districts matched “{query}”{province !== 'All' ? ` in ${province}` : ''}.</td></tr>
                   )}
                 </tbody>
               </table>
             </div>
           </details>
-          <p className="muted small" style={{ marginTop: 8 }}>
-            Note on scale: EPA’s official AQI uses 24-hour PM2.5 averages (with NowCast weighting for real-time reporting).
-            Applying the 2024 EPA concentration table to 1-hour PM2.5 is a responsive transparency choice, not official EPA NowCast.
-          </p>
         </>
       )}
     </section>

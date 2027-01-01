@@ -181,7 +181,7 @@ Contents (all real data, no mock numbers):
 The public display name is **Nepal Safety Watch** (repository slug unchanged).
 The frontend lives in modular TypeScript files under `serving/web/src/`:
 
-- `App.tsx` — compact shell, 4 tabs synced to `?tab=` (`air` default removes param;
+- `App.tsx` — compact sticky-nav shell, 4 sections synced to `?tab=` (`air` default removes param;
   `rain`, `learn`, `about` set it via `history.replaceState`), status strip, topbar
   actions, guardrail footer.
 - `types.ts` — TypeScript interfaces for `Snapshot`, `FloodRun`, `NepalAirPayload`,
@@ -340,3 +340,4 @@ subpath such as `/nepal-hazard-nowcast/`.
   page errors; WCAG AA contrast audit 0 failures on badges across all 4 tabs; 0
   horizontal overflow at 1366px and 375px.
 - `pytest -q` → **41 passed**.
+

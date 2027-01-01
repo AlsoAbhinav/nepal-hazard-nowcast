@@ -771,10 +771,12 @@ We verified this from the real data and `ml/train.py` rather than hiding the ser
 
 ### Dashboard UX, maps, education & accessibility
 
-- **Four tabs**, deep-linkable via `?tab=` (`air` default removes the param; `rain`,
-  `learn`, `about` set it; synced with `history.replaceState`):
-  **Air quality (77 districts + Kathmandu ML)**, **Rain & landslide risk (77 + 10
-  sites)**, **Learn pollutants & AQI**, **How to read this**.
+- **Sticky nav bar + four deep-linkable sections** via `?tab=` (`air` default removes
+  the param; `rain`, `learn`, `about` set it; synced with `history.replaceState`):
+  **Air quality**, **Rain & landslide risk**, **Learn pollutants & AQI**,
+  **How to read this**. The header keeps brand, section navigation, PDF brief, and
+  **Refresh data** in one clear place; the page content stays focused on the
+  selected section.
 - **77-district air card (first on Air tab)**:
   - Search matches district name, HQ town, label, province, id, and aliases
     (case-insensitive, multi-term AND): `Kavre` or `Dhulikhel` finds
@@ -784,9 +786,11 @@ We verified this from the real data and `ml/train.py` rather than hiding the ser
     quick-select chips showing PM2.5-derived AQI band pills.
   - Color-coded **Leaflet** map (OpenStreetMap tiles; `CircleMarker` only — no
     external marker icon images, so CSP `img-src` stays strict) with tooltips and
-    popups, plus a clickable **77-row table** (`<details open>`) and a detail card
-    showing **all 6 pollutants** with `µg/m³` units, derived PM2.5 AQI badge, raw
-    24h-smoothed source AQI labeled separately, and NPT + UTC timestamps.
+    popups, plus a clickable **full 77-district table** (collapsed by default to
+    keep the page readable; expand when needed) and a detail card showing **all 6
+    pollutants** with `µg/m³` units, derived PM2.5 AQI badge, raw 24h-smoothed
+    source AQI labeled separately, and NPT + UTC timestamps under a “More details”
+    disclosure.
   - **Explicit selection and pan contract** (verified in Chromium): clicking a
     marker, chip, or table row selects that district and re-centers the map on it
     (Darchula and Morang verified centered within `0.5%` of map center). Typing in
@@ -797,8 +801,8 @@ We verified this from the real data and `ml/train.py` rather than hiding the ser
     with a small note explaining that the selected district is currently hidden by
     the filter).
 - **77-district rain card (first on Rain tab)**:
-  - Search + province chips + clickable 77-row table with the same explicit
-    selection/pan rules.
+  - Search + province chips + a collapsed-on-demand clickable 77-row table with the
+    same explicit selection/pan rules.
   - Segmented map color scale switch: **Daily rain (mm)** vs **Rain probability
     today (%)** with matching color legend; detail card shows today mm/%, tomorrow
     mm/%, day-after mm, past-7-day mm, NPT date and NPT+UTC fetch time.
@@ -822,7 +826,8 @@ We verified this from the real data and `ml/train.py` rather than hiding the ser
   vs `aqiPulse` normally).
   Layout has **zero horizontal overflow** at 1366px desktop and 375px mobile widths.
 - **Learn pollutants & AQI tab** (**12 `.learn-card` blocks**: 6 pollutant cards +
-  1 US AQI card in `.learn-grid`, plus 5 deep-dive cards):
+  1 US AQI card in `.learn-grid`, plus 5 deep-dive cards), presented as readable
+  content cards:
   - Plain-language meaning, typical sources, size/behavior, and health context of
     **PM2.5, PM10, O₃ (ground-level ozone, vs good stratospheric ozone), NO₂, SO₂,
     CO**, and **US AQI** (an index, not a concentration; don't average AQI numbers).
